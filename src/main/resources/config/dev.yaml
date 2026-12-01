@@ -20,12 +20,15 @@ salesforce:
   keystore:
     path: "keystores/yp_private_dev.jks"
     alias: "yp_mulesoft_integration"
+  # REST call the connector can't make (a file's data as a stream): API version and how long a login is reused.
+  apiVersion: "62.0"
+  restTokenMinutes: "50"
 
 # API Manager instance this app registers with (autodiscovery). Policies such as Client ID Enforcement are applied there.
 api:
   id: "21216714"
 
-# Applied Epic sandbox S1 (P&C data), DevCenter app HiptenSBmockappYOURP02S1V1. Key and secret in dev-secure.yaml.
+# Applied Epic sandbox database the Epic screens open (test client TEST - HipTen Dev, HIPTENTE01). Key and secret in dev-secure.yaml.
 applied:
   host: "api.myappliedproducts.com"
   tokenPath: "/v1/auth/connect/token"
@@ -43,3 +46,22 @@ files:
   previewMaxBytes: "0"
   previewTypes: "pdf,png,jpg,jpeg,gif"
   storageTimeoutMs: "60000"
+  # Uploads to Applied Epic (epic-files-upload.xml).
+  upload:
+    # One sweep every sweepMinutes: due retries, files still waiting or received but not deleted (created more than
+    # sweepMinAgeMinutes ago), admin resends. At most sweepLimit files per run.
+    sweepMinutes: "5"
+    sweepMinAgeMinutes: "5"
+    sweepLimit: "200"
+    # Wait before each retry after a short-term failure, in minutes. One retry per value; after the last, the file is held.
+    retryWaitMinutes: "5,10,15,20,30"
+    # A lock left by a run that died frees itself after lockMinutes. Sent markers are kept sentDays.
+    lockMinutes: "120"
+    sentDays: "7"
+    # Timeout for the file data read and the upload to Applied Epic storage (10 minutes).
+    timeoutMs: "3600000"
+    # How the bytes go to Applied's signed URL. Not in Applied's spec; confirm with the first sandbox upload.
+    storageMethod: "PUT"
+    storageContentType: "application/octet-stream"
+    # Times to ask Applied whether it has the file, 5 seconds apart, before leaving it to the retry.
+    confirmTries: "6"

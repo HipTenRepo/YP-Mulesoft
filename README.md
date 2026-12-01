@@ -56,7 +56,9 @@ Browser (preview frame / new tab) ──/download/{token}, no client credentials
 | `src/main/mule/yp-integration-api.xml` | APIkit router + endpoint flows |
 | `src/main/mule/epic-files.xml`, `modules/epicFiles.dwl` | Files service: list, link, audit and error rows, download |
 | `src/main/mule/applied-client.xml` | Applied Epic repository: token (cached), request with one retry on 401 |
-| `src/main/mule/salesforce-client.xml` | Salesforce repository: query and create through the JWT connection |
+| `src/main/mule/epic-files-upload.xml` | Uploads to Applied Epic: accept, send, sweep (retries included), log rows |
+| `src/main/mule/salesforce-client.xml` | Salesforce repository: query, create, update, upsert, delete through the JWT connection; a file's data as a stream through REST |
+| `src/main/java/yp/integration/SalesforceJwt.java` | Signs the JWT bearer assertion for the REST call, with the connector's key |
 | `src/main/mule/error-handling.xml`, `modules/errors.dwl` | Global error handler |
 | `src/main/resources/config/{env}.yaml` | Plain settings per environment |
 | `src/main/resources/config/{env}-secure.yaml` | Secrets only, encrypted |
@@ -65,13 +67,13 @@ Browser (preview frame / new tab) ──/download/{token}, no client credentials
 
 ## Environments
 
-Anypoint has two environments, Sandbox and Production. **Sandbox runs one app, `yp-mulesoft-uat`, shared by YPHTDEV1 and YPUAT**: both orgs' Named Credentials point at it. Its own Salesforce connection (JWT, audit rows) goes to YPUAT. The `dev` config is kept for a separate dev app but nothing is deployed with it. local, dev and uat all use the same Applied Epic sandbox (S1) credentials.
+Anypoint has two environments, Sandbox and Production. **Sandbox runs one app per org**: `yp-mulesoft-dev` for YPHTDEV1 and `yp-mulesoft-uat` for YPUAT. Each org's Named Credential `YP_MuleSoft` (and CSP trusted site) points at its own app; the repo holds the UAT URL, YPHTDEV1's is set in that org only. Uploads need this, because an app reads files back from the one org it logs in to. Both apps share API Manager instance 21216714, so the same client app credentials work for both. local, dev and uat all use the same Applied Epic sandbox credentials: the database the Epic screens open (test client TEST - HipTen Dev, HIPTENTE01). The earlier S1 app (test client ABC TEST) is no longer used. Both apps have the persistent Object Store (Object Store v2) on, so upload locks, retries and sent markers survive a restart.
 
 | `mule.env` | Anypoint env | CloudHub app | Salesforce org | Integration username |
 |---|---|---|---|---|
 | `local` | (your machine) | none | YPHTDEV1 | `yourpolicy_mulesoft_integration@hipten.com.htdev1` |
-| `dev` | Sandbox | none (not deployed) | YPHTDEV1 | same as local |
-| `uat` | Sandbox | `yp-mulesoft-uat` (https://yp-mulesoft-uat-pp2cnf.5sc6y6-3.usa-e2.cloudhub.io), called by YPHTDEV1 and YPUAT | YPUAT | `yourpolicy_mulesoft_integration@hipten.com.uat` |
+| `dev` | Sandbox | `yp-mulesoft-dev` (https://yp-mulesoft-dev-pp2cnf.5sc6y6-2.usa-e2.cloudhub.io, runtime 4.13) | YPHTDEV1 | same as local |
+| `uat` | Sandbox | `yp-mulesoft-uat` (https://yp-mulesoft-uat-pp2cnf.5sc6y6-3.usa-e2.cloudhub.io, runtime 4.12) | YPUAT | `yourpolicy_mulesoft_integration@hipten.com.uat` |
 | `prod` | Production | TODO | YPProd | TODO |
 
 **How config works**: `mule.env` (default `local`) picks `config/${mule.env}.yaml` and `config/${mule.env}-secure.yaml`. Secure values are AES / CBC / random IV, with **one `mule.key` per environment**. `mule.key` is never in the project: locally it's an environment variable, on CloudHub a protected property. Encrypt a new value with:
@@ -127,7 +129,23 @@ Stories PAN:29554 (feature), 29615 (Apex), 29617 (component), 29619 (this API).
 | `previewTypes` | Extensions that can be previewed: `pdf,png,jpg,jpeg,gif` |
 | `storageTimeoutMs` | Timeout for the file storage request (60 s) |
 
-**Postman** (`postman/`): `yp-integration.postman_collection.json` covers every files case in order (supported files, download-only types, files without a download link, access checks, list and paging) plus health and the connection test. Environments: `local`, `sandbox-htdev1` and `sandbox-uat` (same Sandbox app, different Salesforce record Ids for the audit row). Fill in `client_id` / `client_secret` (the "Salesforce UAT" client app; ask Stefan) in Postman, never in the files. Locally any value works. The Applied Epic test Ids are collection variables; `docs/applied-epic-files.md` in the YP-Salesforce repo explains them.
+### Uploads (PAN:29620, not deployed yet)
+
+A producer adds a file in Salesforce. The upload service (PAN:29616) marks the Content Version Sync to Epic with its Applied Epic target and folder, gives it to the integration user, and calls `POST /files/upload { contentVersionId }`. MuleSoft answers 202 at once and sends the file in the background (`epic-files-upload.xml`):
+
+1. Lock the file (`Epic_Files_Upload_Lock_Store`), read its fields from Salesforce. The uploader is its `CreatedById`.
+2. Check the Applied record and folder exist (404: held at once, `TARGET_NOT_FOUND` / `FOLDER_REFUSED`).
+3. `POST /attachments` with `description`, `folder`, `receivedOn`, `attachTo` (`ACCOUNT`, `OPPORTUNITY` or `POLICY`) and `uploadFileName`. The attachment id is kept in `Epic_Files_Upload_State_Store` at once, so a retry reuses it instead of creating a second one. After an unclear failure the retry first searches Applied for it, in every file status (Applied's list returns only `OK` files unless asked). A reused attachment that is `OK` is done; `PENDING` gets a new upload URL; `UNAVAILABLE` (created, file never arrived; Applied refuses a new upload URL for it) is set inactive and replaced with a new one.
+4. Stream `VersionData` from Salesforce to the signed `uploadUrl` (`PUT`, `application/octet-stream`), never in memory, within `files.upload.timeoutMs` (60 minutes), then wait for Applied's file status `OK` (`QUARANTINED`: held at once, an assumption: Applied doesn't document it).
+5. Epic Send Status = Epic Received, delete the Content Document (it goes to the Recycle Bin like any delete), set the file's open `Log__c` row to Resolved. A later call for a file already sent and deleted does nothing.
+
+One scheduled job, the sweep, runs every 5 minutes (`files.upload.sweepMinutes`). It queries Salesforce for files still at Sending to Epic or Epic Received and sends those that are due. A short-term failure waits 5, 10, 15, 20, then 30 minutes before the next try (`files.upload.retryWaitMinutes`, stored per file in `Epic_Files_Upload_State_Store`, so it survives a restart); after the last, the file is held: Send Failed and its `Log__c` row Parked (`UPLOAD_PARKED`). Permanent failures (folder or record missing, Applied rejects or quarantines the file) are held at once (`FOLDER_REFUSED`, `TARGET_NOT_FOUND`, `FILE_REJECTED`). The sweep also picks up lost calls, restarts and failed deletes, and an admin resend (status set back to Sending to Epic) starts a fresh run and sets the row back to New with Resent By / Resent At. One `Log__c` row per file, keyed on `ht_Content_Version_Id__c` and shared with the upload service. Ids and codes only.
+
+The connector would load the whole file into memory (base64 over SOAP), so the file's data comes through the REST API as a stream instead, with a token from the same JWT login (`salesforce-rest-token`, signed by `yp.integration.SalesforceJwt` with the connector's key). Files up to 2 GB never sit in memory. Settings: `files.upload.*` and `salesforce.apiVersion` in each env yaml.
+
+**One app per org**: the send reads the file back from Salesforce, and an app logs in to one org only, so YPHTDEV1 uses `yp-mulesoft-dev` and YPUAT uses `yp-mulesoft-uat`. Don't run the app locally against YPHTDEV1 while `yp-mulesoft-dev` is running: both sweeps would pick up the same files, and their locks are not shared.
+
+**Postman** (`postman/`): `yp-integration.postman_collection.json` covers every files case in order (supported files, download-only types, files without a download link, access checks, list and paging), the PAN:29619 test cases, the uploads (folder `Uploads (PAN:29620)`: its description has the steps and the Apex that creates a test file), plus health and the connection test. Environments: Local (your machine), Dev (`yp-mulesoft-dev`, YPHTDEV1 record Ids) and UAT (`yp-mulesoft-uat`, YPUAT record Ids). Fill in `client_id` / `client_secret` (the "Salesforce UAT" client app; ask Stefan) in Postman, never in the files. Locally any value works. The Applied Epic test Ids are collection variables; `docs/applied-epic-files.md` in the YP-Salesforce repo explains them.
 
 ## What Salesforce does differently for the integration user
 
@@ -163,8 +181,8 @@ Then in Studio: File > Import > Anypoint Studio > Anypoint Studio project from F
 ## Deploy
 
 1. Autodiscovery uncommented, then `mvn clean package -DskipTests`.
-2. Upload `target/*-mule-application.jar` as a new version of the app in Runtime Manager (runtime 4.12.x), from Studio or through the Anypoint connected app "YP CLI" (Exchange + Runtime Manager APIs).
-3. The app's properties stay as they are: `mule.env=<env>`, plus protected `mule.key`, `anypoint.platform.client_id` and `anypoint.platform.client_secret`. Last-Mile Security on.
+2. Upload `target/*-mule-application.jar` as a new version of the app in Runtime Manager, from Studio or through the Anypoint connected app "YP CLI" (Exchange + Runtime Manager APIs).
+3. The app's properties stay as they are: `mule.env=<env>`, plus protected `mule.key`, `anypoint.platform.client_id` and `anypoint.platform.client_secret`. Last-Mile Security on, persistent Object Store on. New apps need a runtime still in standard support (4.12 ended on 2026-11-03; `yp-mulesoft-dev` runs 4.13).
 4. After a deploy that touches files: a preview link still opens at 4 minutes and gives 404 after about 6; a download link gives 404 on the second open.
 
 ## Where the secrets live

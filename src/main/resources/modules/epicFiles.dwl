@@ -109,3 +109,47 @@ fun responseHeaders(link, frameAncestors) = do {
         "Referrer-Policy": "no-referrer"
     }
 }
+
+// ============================================================ Uploads (epic-files-upload.xml)
+
+// Salesforce target type -> attachTo.type of a new Applied Epic attachment. Null = not supported.
+fun attachToType(epicType) = { Client: "ACCOUNT", Opportunity: "OPPORTUNITY", Policy: "POLICY" }[epicType default ""]
+
+// Description of the new attachment: the Salesforce title as it is, at most 125 characters (Applied's limit),
+// trimmed after the cut so it matches what Applied stores.
+fun uploadDescription(title) = do {
+    var t = trim(title default "")
+    ---
+    trim(if (sizeOf(t) > 125) t[0 to 124] else t)
+}
+
+// File name Applied Epic stores: the title plus its extension, at most 255 characters.
+// Characters Windows refuses in file names (\ / : * ? " < > |) become "-".
+fun uploadFileName(title, ext) = do {
+    var n = downloadName(trim((title default "") replace /[\\\/:*?"<>|]/ with "-"), lower(ext default ""))
+    ---
+    if (sizeOf(n) > 255) n[0 to 254] else n
+}
+
+// Retry waits, "5,10,15,20,30" -> [5, 10, 15, 20, 30]. One retry per value.
+fun retryWaits(waits) = ((waits default "") splitBy ",") map trim($) filter (not isBlank($)) map ($ as Number)
+
+fun retryCount(waits) = sizeOf(retryWaits(waits))
+
+// Minutes to wait after failed attempt n (1-based): the n-th value of the list.
+fun retryWaitMinutes(attempt, waits) = retryWaits(waits)[attempt - 1] default 0
+
+// UTC timestamp Salesforce SOQL and Applied Epic filters accept.
+fun utc(dt) = (dt >> "UTC") as String { format: "yyyy-MM-dd'T'HH:mm:ss'Z'" }
+
+// A failed send -> { permanent, code }. Permanent: Applied Epic will never take the file, so no retries.
+// step = what was running: read | check | create | upload | confirm.
+fun uploadFailure(err, step) = do {
+    var errorNamespace = err.errorType.namespace default ""
+    var errorId = err.errorType.identifier default ""
+    var status = (err.errorMessage.attributes.statusCode default 0) as Number
+    ---
+    if (errorNamespace == "FILES" and (["FOLDER_REFUSED", "FILE_REJECTED", "TARGET_NOT_FOUND"] contains errorId)) { permanent: true, code: errorId }
+    else if (errorNamespace == "HTTP" and (["create", "upload"] contains step) and ([400, 404, 409, 412, 413, 415, 422] contains status)) { permanent: true, code: "FILE_REJECTED" }
+    else { permanent: false, code: "UPLOAD_RETRY" }
+}

@@ -38,14 +38,29 @@ true]]></ee:set-variable>
 
 	<!-- The one HTTP request element for Applied API calls. Errors (4xx/5xx) propagate as HTTP:* error types. -->
 	<sub-flow name="applied-send">
-		<http:request doc:name="Applied API" config-ref="Applied_HTTP_Config"
-			method="#[vars.appliedRequest.method default 'GET']"
-			path="#[vars.appliedRequest.path]"
-			outputMimeType="application/json">
-			<http:body><![CDATA[#[if (vars.appliedRequest.body == null) null else write(vars.appliedRequest.body, "application/json")]]]></http:body>
-			<http:headers><![CDATA[#[{ Authorization: "Bearer " ++ vars.appliedToken, ("Content-Type": "application/json") if (vars.appliedRequest.body != null) } ++ (vars.appliedRequest.headers default {})]]]></http:headers>
-			<http:query-params><![CDATA[#[vars.appliedRequest.query default {}]]]></http:query-params>
-		</http:request>
+		<choice doc:name="Body?">
+			<when expression="#[vars.appliedRequest.body != null]">
+				<!-- Mule writes the body as JSON itself. A body already written to text got encoded twice and Applied answered 500. -->
+				<http:request doc:name="Applied API (JSON body)" config-ref="Applied_HTTP_Config"
+					method="#[vars.appliedRequest.method default 'POST']"
+					path="#[vars.appliedRequest.path]"
+					outputMimeType="application/json">
+					<http:body><![CDATA[#[output application/json --- vars.appliedRequest.body]]]></http:body>
+					<http:headers><![CDATA[#[{ Authorization: "Bearer " ++ vars.appliedToken, "Content-Type": "application/json" } ++ (vars.appliedRequest.headers default {})]]]></http:headers>
+					<http:query-params><![CDATA[#[vars.appliedRequest.query default {}]]]></http:query-params>
+				</http:request>
+			</when>
+			<otherwise>
+				<http:request doc:name="Applied API" config-ref="Applied_HTTP_Config"
+					method="#[vars.appliedRequest.method default 'GET']"
+					path="#[vars.appliedRequest.path]"
+					outputMimeType="application/json">
+					<http:body><![CDATA[#[null]]]></http:body>
+					<http:headers><![CDATA[#[{ Authorization: "Bearer " ++ vars.appliedToken } ++ (vars.appliedRequest.headers default {})]]]></http:headers>
+					<http:query-params><![CDATA[#[vars.appliedRequest.query default {}]]]></http:query-params>
+				</http:request>
+			</otherwise>
+		</choice>
 	</sub-flow>
 
 	<!-- Sets vars.appliedToken. Uses the cached token unless it is missing, about to expire, or vars.appliedForceRefresh is true. -->

@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mule xmlns="http://www.mulesoft.org/schema/mule/core"
 	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+	xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+	xmlns:http="http://www.mulesoft.org/schema/mule/http"
+	xmlns:os="http://www.mulesoft.org/schema/mule/os"
 	xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 	xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
 http://www.mulesoft.org/schema/mule/salesforce http://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd">
 
 	<!-- Salesforce repository. Every Salesforce call goes through a sub-flow here, all on Salesforce_Config (global.xml),
 	     which logs in as the integration user (JWT bearer). Bulk API, Platform Events and other Salesforce operations go here too.
 	     Callers set vars.salesforceRequest and get the result as payload (use target on the flow-ref to keep their payload).
-	     Errors propagate as SALESFORCE:* error types; the caller decides how to handle them. -->
+	     Errors propagate as SALESFORCE:* (connector) or HTTP:* (REST) error types; the caller decides how to handle them. -->
 
 	<!-- vars.salesforceRequest = { soql, parameters? }. Payload: the matching records.
 	     Bind values with :name in the SOQL and pass them in parameters, never by concatenating text. -->
@@ -25,5 +31,74 @@ http://www.mulesoft.org/schema/mule/salesforce http://www.mulesoft.org/schema/mu
 		<salesforce:create doc:name="Create" config-ref="Salesforce_Config" type="#[vars.salesforceRequest.'type']">
 			<salesforce:records><![CDATA[#[vars.salesforceRequest.records]]]></salesforce:records>
 		</salesforce:create>
+	</sub-flow>
+
+	<!-- vars.salesforceRequest = { "type": sObject API name, records: [ { Id, ... } ] }. Payload: the update result per record. -->
+	<sub-flow name="salesforce-update">
+		<salesforce:update doc:name="Update" config-ref="Salesforce_Config" type="#[vars.salesforceRequest.'type']">
+			<salesforce:records><![CDATA[#[vars.salesforceRequest.records]]]></salesforce:records>
+		</salesforce:update>
+	</sub-flow>
+
+	<!-- vars.salesforceRequest = { "type": sObject API name, externalIdField, records: [ {...} ] }. Payload: the upsert result per record. -->
+	<sub-flow name="salesforce-upsert">
+		<salesforce:upsert doc:name="Upsert" config-ref="Salesforce_Config" objectType="#[vars.salesforceRequest.'type']" externalIdFieldName="#[vars.salesforceRequest.externalIdField]">
+			<salesforce:records><![CDATA[#[vars.salesforceRequest.records]]]></salesforce:records>
+		</salesforce:upsert>
+	</sub-flow>
+
+	<!-- vars.salesforceRequest = { ids: [ ... ] }. Payload: the delete result per record. Deleted records go to the Recycle Bin. -->
+	<sub-flow name="salesforce-delete">
+		<salesforce:delete doc:name="Delete" config-ref="Salesforce_Config">
+			<salesforce:ids><![CDATA[#[vars.salesforceRequest.ids]]]></salesforce:ids>
+		</salesforce:delete>
+	</sub-flow>
+
+	<!-- ============================================================ REST call the connector can't make -->
+
+	<!-- vars.salesforceRequest = { contentVersionId }. Payload: the file's data as a stream, never loaded in memory.
+	     The stream can be read once: hand it straight to the next request. -->
+	<sub-flow name="salesforce-file-data">
+		<flow-ref doc:name="Get REST token" name="salesforce-rest-token" />
+		<http:request doc:name="File data" config-ref="Salesforce_REST_HTTP_Config" method="GET"
+			url="#[vars.salesforceRest.instanceUrl ++ '/services/data/v' ++ p('salesforce.apiVersion') ++ '/sobjects/ContentVersion/' ++ vars.salesforceRequest.contentVersionId ++ '/VersionData']">
+			<non-repeatable-stream />
+			<http:body><![CDATA[#[null]]]></http:body>
+			<http:headers><![CDATA[#[{ Authorization: "Bearer " ++ vars.salesforceRest.accessToken }]]]></http:headers>
+		</http:request>
+	</sub-flow>
+
+	<!-- Sets vars.salesforceRest = { accessToken, instanceUrl }: the integration user's REST session, from a JWT bearer login
+	     signed with the connector's key (yp.integration.SalesforceJwt). Cached in memory (Salesforce_REST_Token_Store). -->
+	<sub-flow name="salesforce-rest-token">
+		<os:retrieve doc:name="Cached token" key="rest" objectStore="Salesforce_REST_Token_Store" target="salesforceRest">
+			<os:default-value><![CDATA[#[{}]]]></os:default-value>
+		</os:retrieve>
+		<choice doc:name="Need a new token?">
+			<when expression="#[vars.salesforceRest.accessToken == null]">
+				<http:request doc:name="JWT bearer login" config-ref="Salesforce_REST_HTTP_Config" method="POST" url="${salesforce.tokenEndpoint}" target="salesforceRestLogin" outputMimeType="application/json">
+					<http:body><![CDATA[#[%dw 2.0
+import java!yp::integration::SalesforceJwt
+output application/x-www-form-urlencoded
+---
+{
+	grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+	assertion: SalesforceJwt::assertion(p('salesforce.consumerKey'), p('salesforce.principal'), p('salesforce.audienceUrl'),
+		p('salesforce.keystore.path'), p('secure::salesforce.keystore.password'), p('salesforce.keystore.alias'))
+}]]]></http:body>
+				</http:request>
+				<ee:transform doc:name="Set REST Session">
+					<ee:variables>
+						<ee:set-variable variableName="salesforceRest"><![CDATA[%dw 2.0
+output application/java
+---
+{ accessToken: vars.salesforceRestLogin.access_token, instanceUrl: vars.salesforceRestLogin.instance_url }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<os:store doc:name="Cache token" key="rest" objectStore="Salesforce_REST_Token_Store">
+					<os:value><![CDATA[#[vars.salesforceRest]]]></os:value>
+				</os:store>
+			</when>
+		</choice>
 	</sub-flow>
 </mule>
