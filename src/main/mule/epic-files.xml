@@ -130,7 +130,7 @@ var nextOffset = r.offset + r.limit
 {
   resultCode: "OK",
   folders: vars.folders,
-  files: (payload."_embedded".attachments default []) filter ($.active default true) map toFile($, p('files.previewMaxBytes') as Number, p('files.previewTypes')),
+  files: (payload."_embedded".attachments default []) filter ($.active default true) map toFile($, p('files.previewMaxBytes') as Number, p('files.previewTypes'), p('files.largeFileBytes') as Number),
   nextPageToken: if (nextOffset < total) nextOffset as String else ""
 }]]></ee:set-payload>
 						</ee:message>

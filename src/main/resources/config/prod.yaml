@@ -42,9 +42,11 @@ files:
   linkTtlMinutes: "5"
   pageSize: "50"
   folderPageSize: "100"
-  # Preview size limit in bytes; 0 = no limit. The limit (5 MB proposed) waits for Your Policy's sign-off.
+  # Preview size limit in bytes; 0 = no limit.
   previewMaxBytes: "0"
   previewTypes: "pdf,png,jpg,jpeg,gif"
+  # Files over this size get largeFile = true (the page warns they may take longer to open).
+  largeFileBytes: "52428800"
   storageTimeoutMs: "60000"
   # Uploads to Applied Epic (epic-files-upload.xml).
   upload:

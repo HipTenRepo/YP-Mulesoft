@@ -115,7 +115,7 @@ java -cp ~/AnypointStudio/tools/secure-properties-tool.jar com.mulesoft.tools.Se
 
 Stories PAN:29554 (feature), 29615 (Apex), 29617 (component), 29619 (this API).
 
-- **List**: one Applied Epic page per call (`files.pageSize`, 50). `nextPageToken` is Applied's offset of the next page, blank on the last. Folders come on page 1 (Applied's folder list is agency-wide). Inactive files are left out. Each file has `available` (Applied status OK), `tooLarge` and `canPreview` (available, PDF or image, not too large). A record Applied doesn't know answers `NOT_FOUND`.
+- **List**: one Applied Epic page per call (`files.pageSize`, 50). `nextPageToken` is Applied's offset of the next page, blank on the last. Folders come on page 1 (Applied's folder list is agency-wide). Inactive files are left out. Each file has `available` (Applied status OK), `tooLarge`, `canPreview` (available, PDF or image, not too large) and `largeFile` (over `files.largeFileBytes`; the page shows that it may take longer to open). A record Applied doesn't know answers `NOT_FOUND`.
 - **Link**: reads the file from Applied and checks it is on the given record (`REFUSED` otherwise). `NOT_AVAILABLE` when the file is inactive, not OK, or Applied sends no download URL (most files in the S1 sandbox, any size). Preview only for `files.previewTypes`. The link is `https://<host Salesforce called>/api/download/<token>` (from `X-Forwarded-Host` on CloudHub, `Host` locally): 64 random hex characters, stored in the Object Store `Epic_Files_Link_Store` for `files.linkTtlMinutes`. A download link works once; a preview link can be reopened until it expires.
 - **Download**: gets a fresh signed URL from Applied and streams the file without buffering. Content type from an allow list, `inline` for previews (framed only by `files.frameAncestors`, images sandboxed), `attachment` for downloads (never framed), `nosniff`, `no-store`, `no-referrer`. Expired or used link: 404. Applied or storage failure: 502 and an Error row.
 - **Log__c rows**: one Info / Resolved row per link handed out (PREVIEWED or DOWNLOADED), one Error / New row per failed download. Never the file name, description or contents (files are treated as protected health information). Written in the background; a rejected row is logged as a WARN.
@@ -125,7 +125,8 @@ Stories PAN:29554 (feature), 29615 (Apex), 29617 (component), 29619 (this API).
 | `frameAncestors` | Lightning domains allowed to frame a preview. The Sandbox app lists YPUAT and YPHTDEV1. Update after a sandbox refresh that changes a domain |
 | `linkTtlMinutes` | Link lifetime (5) |
 | `pageSize`, `folderPageSize` | Applied page sizes for files (50) and folders (100) |
-| `previewMaxBytes` | Preview size limit; `0` = none. 5 MB is proposed and waits for Your Policy's sign-off |
+| `previewMaxBytes` | Preview size limit; `0` = none (Your Policy's choice) |
+| `largeFileBytes` | Files over this size get `largeFile` = true (50 MB) |
 | `previewTypes` | Extensions that can be previewed: `pdf,png,jpg,jpeg,gif` |
 | `storageTimeoutMs` | Timeout for the file storage request (60 s) |
 

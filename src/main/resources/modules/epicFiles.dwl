@@ -26,8 +26,11 @@ fun isPreviewType(ext, previewTypes) =
 // Over the preview size limit. previewMaxBytes 0 = no limit.
 fun isTooLarge(size, previewMaxBytes) = (previewMaxBytes > 0) and (size > previewMaxBytes)
 
+// Over the size where opening may be slow. largeFileBytes 0 = never.
+fun isLargeFile(size, largeFileBytes) = (largeFileBytes > 0) and (size > largeFileBytes)
+
 // Applied Epic attachment -> file row for the files component.
-fun toFile(att, previewMaxBytes, previewTypes) = do {
+fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
     var file = att.file default {}
     var size = (file.size default 0) as Number
     var ext = lower((file.extension default "") replace /^\./ with "")
@@ -44,7 +47,8 @@ fun toFile(att, previewMaxBytes, previewTypes) = do {
         available: available,
         tooLarge: isTooLarge(size, previewMaxBytes),
         // What /files/link would accept with mode=preview: available, a preview type (PDF or image), not too large.
-        canPreview: available and isPreviewType(ext, previewTypes) and (not isTooLarge(size, previewMaxBytes))
+        canPreview: available and isPreviewType(ext, previewTypes) and (not isTooLarge(size, previewMaxBytes)),
+        largeFile: isLargeFile(size, largeFileBytes)
     }
 }
 
