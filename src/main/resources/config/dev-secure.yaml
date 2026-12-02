@@ -11,5 +11,9 @@ https:
 
 # Applied Epic DevCenter app credentials (Client ID = API key, Client Secret).
 applied:
-  clientId: "![gGVUXDV6o/rdh8enMOV+v4f6ug3K5bP6lO8FQIeot9iaXDTUvR7s5Vp0f4Ng21aGyAbvYHoSPvGSwrz/2wlFTg==]"
-  clientSecret: "![uT5uAxMFdo/ekCg2138kkcyE84VrBpZrC4Mb7WHO3iX7h/eshzUS4QLhjSbGrVp3K6jrKeH3IVLGh2JXqYy5uA6zfRQxUzjzAkzLCnoG5E9dL8vj4X5bAFLAYDcJu1jP]"
+  clientId: "![6/Y+AnZju1s7RW2coOUGZ50Q0qZc7yI4Sr03BEgJ66IYkR5Tcu0kUkk5fHOYqu11MeDw2EYIup/U7qwlvKixng==]"
+  clientSecret: "![vvcgNIYMcNCjLEl0AablfEcvJSQp6BvmeXFKL02CdVspv/rKQzOCXfhEJf4uxDjKjp8k6wOR7bOxrnJnSPommBW2ZugslH0Cxo9ne7UqAxsx5jxWWX65xU0X6KN4eQAx]"
+  # Earlier Applied sandbox app (S1, test client ABC TEST). Not used; kept to switch back.
+  previousS1:
+    clientId: "![gGVUXDV6o/rdh8enMOV+v4f6ug3K5bP6lO8FQIeot9iaXDTUvR7s5Vp0f4Ng21aGyAbvYHoSPvGSwrz/2wlFTg==]"
+    clientSecret: "![uT5uAxMFdo/ekCg2138kkcyE84VrBpZrC4Mb7WHO3iX7h/eshzUS4QLhjSbGrVp3K6jrKeH3IVLGh2JXqYy5uA6zfRQxUzjzAkzLCnoG5E9dL8vj4X5bAFLAYDcJu1jP]"

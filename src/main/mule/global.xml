@@ -67,6 +67,29 @@ http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/m
 		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
 	</http:request-config>
 
+	<!-- Applied Epic file uploads (epic-files-upload.xml). All persistent, so a restart or another replica carries on.
+	     Lock: one send per file at a time, freed after files.upload.lockMinutes if a run dies.
+	     State: retry count, next try, and the Applied attachment once created. Sent: files Applied already has. -->
+	<os:object-store name="Epic_Files_Upload_Lock_Store" doc:name="Epic files upload lock store" persistent="true"
+		entryTtl="${files.upload.lockMinutes}" entryTtlUnit="MINUTES" expirationInterval="5" expirationIntervalUnit="MINUTES" />
+	<os:object-store name="Epic_Files_Upload_State_Store" doc:name="Epic files upload state store" persistent="true"
+		entryTtl="2" entryTtlUnit="DAYS" expirationInterval="1" expirationIntervalUnit="HOURS" />
+	<os:object-store name="Epic_Files_Upload_Sent_Store" doc:name="Epic files upload sent store" persistent="true"
+		entryTtl="${files.upload.sentDays}" entryTtlUnit="DAYS" expirationInterval="1" expirationIntervalUnit="HOURS" />
+
+	<!-- Upload of a file's bytes to the signed URL Applied Epic returns. The host comes from each URL. -->
+	<http:request-config name="Epic_Files_Upload_HTTP_Config" doc:name="Epic files upload HTTP config" responseTimeout="${files.upload.timeoutMs}">
+		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
+	</http:request-config>
+
+	<!-- Salesforce REST call the connector can't make (salesforce-client.xml): a file's data as a stream.
+	     Same integration user and key as Salesforce_Config. The host comes from the login's instance_url. -->
+	<http:request-config name="Salesforce_REST_HTTP_Config" doc:name="Salesforce REST HTTP config" responseTimeout="${files.upload.timeoutMs}">
+		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
+	</http:request-config>
+	<os:object-store name="Salesforce_REST_Token_Store" doc:name="Salesforce REST token store" persistent="false" maxEntries="5"
+		entryTtl="${salesforce.restTokenMinutes}" entryTtlUnit="MINUTES" expirationInterval="1" expirationIntervalUnit="MINUTES" />
+
 	<!-- Registers the app with its API Manager instance (api.id per environment); policies such as Client ID Enforcement are applied from there. -->
 	<api-gateway:autodiscovery apiId="${api.id}" doc:name="API Autodiscovery" flowRef="yp-integration-api-main" />
 </mule>
