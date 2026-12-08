@@ -9,10 +9,14 @@ https:
     password: "![K7EbAy1fvmqAOx8zVkousWiGrRhcSQ1rNxkdvBvLtbcUbwIVNHIOt8trNDNfVghy]"
     keyPassword: "![K7EbAy1fvmqAOx8zVkousWiGrRhcSQ1rNxkdvBvLtbcUbwIVNHIOt8trNDNfVghy]"
 
-# Applied Epic DevCenter app credentials (Client ID = API key, Client Secret).
+# Applied Epic DevCenter app credentials for the S2 sandbox database (Client ID = API key, Client Secret).
 applied:
-  clientId: "![/n6jVmObI+vWpTCLOiizXwYPC7Svimpg/0+/JyzN33eAGYXxV0M3u5tWbV7BAo4R+tfI7sou2XAKRoPZ9JqLqA==]"
-  clientSecret: "![aTUzGWsLkTp87bOIhJ81B59m/godDsCepFIJ6CflAbhH0wR8qqDtvc6EuPJPzNEqui/+VWCjS71mpSemy2fTXfIOgx2ipjMcfXkQHJKJ6QUJhnlfFZV0A1Xe7904JUez]"
+  clientId: "![GyW5j/+s2w91jAyhHVzPaDuNOUxP+WGbrO6X3+wa1PPmJS41UbbRd0IqvIK5Ebu2nsTdc/WQOHP8wWysTpgCQA==]"
+  clientSecret: "![kEgx+XkQ6C789PJgvVvFfKNv+7QXjaz2jRcehw1mSAQUnTdymoiZidYEgOT/9uf/U94m8f9wdqXquNokaUHzCdGOgv/3Z4WqTVbl8EFqsOFXKBQc3K3jeKQKUsSbgJIA]"
+  # Applied sandbox app used until 2026-12-07 (test client TEST - HipTen Dev). Not used; kept to switch back.
+  previousS1B:
+    clientId: "![/n6jVmObI+vWpTCLOiizXwYPC7Svimpg/0+/JyzN33eAGYXxV0M3u5tWbV7BAo4R+tfI7sou2XAKRoPZ9JqLqA==]"
+    clientSecret: "![aTUzGWsLkTp87bOIhJ81B59m/godDsCepFIJ6CflAbhH0wR8qqDtvc6EuPJPzNEqui/+VWCjS71mpSemy2fTXfIOgx2ipjMcfXkQHJKJ6QUJhnlfFZV0A1Xe7904JUez]"
   # Earlier Applied sandbox app (S1, test client ABC TEST). Not used; kept to switch back.
   previousS1:
     clientId: "![otPG2zuGw1pmVgIQ4E70TvmyFnKSI61eSQk85aVIX9f0H5mF0ZCgXRsEvLq7v7/I+ePO09cOkBh1rCkk7EPD4w==]"

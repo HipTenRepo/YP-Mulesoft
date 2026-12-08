@@ -28,7 +28,7 @@ salesforce:
 api:
   id: "21216714"
 
-# Applied Epic sandbox database the Epic screens open (test client TEST - HipTen Dev, HIPTENTE01). Key and secret in local-secure.yaml.
+# Applied Epic S2 sandbox database. Key and secret in local-secure.yaml.
 applied:
   host: "api.myappliedproducts.com"
   tokenPath: "/v1/auth/connect/token"
