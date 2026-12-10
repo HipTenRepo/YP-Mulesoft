@@ -29,6 +29,46 @@ fun isTooLarge(size, previewMaxBytes) = (previewMaxBytes > 0) and (size > previe
 // Over the size where opening may be slow. largeFileBytes 0 = never.
 fun isLargeFile(size, largeFileBytes) = (largeFileBytes > 0) and (size > largeFileBytes)
 
+// Words for Applied Epic attachedTo types. Others are shown as their type in plain words.
+var linkTypeLabels = {
+    POLICY: "Policy",
+    LINE: "Line",
+    OPPORTUNITY: "Opportunity",
+    CLAIM: "Claim",
+    CERTIFICATE: "Certificate",
+    EVIDENCE: "Evidence",
+    QUOTE: "Quote",
+    SERVICE: "Service",
+    CARRIER_SUBMISSION: "Carrier submission",
+    MARKETING_SUBMISSION: "Marketing submission",
+    CANCELLATION: "Cancellation",
+    RECONCILIATION: "Reconciliation",
+    GOVERNMENT_RECONCILIATION: "Government reconciliation",
+    DISBURSEMENT: "Disbursement"
+}
+
+fun linkTypeLabel(linkType) = do {
+    var t = upper(linkType default "")
+    var words = lower(t) replace "_" with " "
+    ---
+    linkTypeLabels[t] default (
+        if (isBlank(words)) "Other"
+        else upper(words[0]) ++ (if (sizeOf(words) > 1) words[1 to -1] else "")
+    )
+}
+
+// What the file is attached to in Applied Epic, from the list reply itself (no extra call):
+// "Policy FSF16738141 001 - Prop", several joined with ", "; "Activity" or "Client" when that is all.
+fun linkedTo(attachedTos) = do {
+    var links = attachedTos default []
+    var named = links filter (not (["ACCOUNT", "ACTIVITY"] contains upper($."type" default "")))
+        map trim(linkTypeLabel($."type") ++ " " ++ ($.description default ""))
+    ---
+    if (not isEmpty(named)) ((named distinctBy $) map ($ as String)) joinBy ", "
+    else if (links some ((l) -> upper(l."type" default "") == "ACTIVITY")) "Activity"
+    else "Client"
+}
+
 // Applied Epic attachment -> file row for the files component.
 fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
     var file = att.file default {}
@@ -48,9 +88,11 @@ fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
         tooLarge: isTooLarge(size, previewMaxBytes),
         // What /files/link would accept with mode=preview: available, a preview type (PDF or image), not too large.
         canPreview: available and isPreviewType(ext, previewTypes) and (not isTooLarge(size, previewMaxBytes)),
-        largeFile: isLargeFile(size, largeFileBytes)
+        largeFile: isLargeFile(size, largeFileBytes),
+        linkedTo: linkedTo(att.attachedTos)
     }
 }
+
 
 // The file must be on the Applied Epic record the producer is on.
 // Client: the attachment's account. Opportunity / Policy: one of its attachedTos.
