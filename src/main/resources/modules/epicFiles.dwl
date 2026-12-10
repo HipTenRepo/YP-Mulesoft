@@ -97,7 +97,7 @@ fun contentDisposition(kind, name) = do {
 
 // Response headers for GET /download/{token}.
 // Preview: inline, framed only by the environment's Lightning domains; images also sandboxed.
-// Download: attachment, never framed.
+// Download: attachment, framed only by the same domains, so the page can save it through a hidden frame.
 fun responseHeaders(link, frameAncestors) = do {
     var preview = link.mode == "preview"
     var isImage = contentType(link.extension) startsWith "image/"
@@ -105,13 +105,61 @@ fun responseHeaders(link, frameAncestors) = do {
     {
         "Content-Type": if (preview or contentTypes[lower(link.extension default "")] != null) contentType(link.extension) else "application/octet-stream",
         "Content-Disposition": contentDisposition(if (preview) "inline" else "attachment", link.name),
-        "Content-Security-Policy":
-            if (preview) ("frame-ancestors " ++ frameAncestors ++ (if (isImage) "; sandbox" else ""))
-            else "frame-ancestors 'none'",
+        "Content-Security-Policy": "frame-ancestors " ++ frameAncestors ++ (if (preview and isImage) "; sandbox" else ""),
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer"
     }
+}
+
+// ============================================================ Folder tree, counts, file pages, search (epic-files-browse.xml)
+
+// Applied Epic folder -> { id, name, parentId }. parentFolder is an id, or an object when embedded.
+fun toFolder(f) = {
+    id: f.id,
+    name: f.name default "",
+    parentId: if (f.parentFolder is Object) (f.parentFolder.id default "") else (f.parentFolder default "")
+}
+
+// Folders by id, for path lookups.
+fun folderIndex(folders) = { ((folders default []) map { ($.id): $ }) }
+
+// Names from the top folder down to this one. A missing parent or a loop ends the path.
+fun pathNames(id, byId, seen) =
+    if (isBlank(id) or (seen contains id) or (byId[id] == null)) []
+    else pathNames(byId[id].parentId, byId, seen << id) << (byId[id].name default "")
+
+// "Claims › Photos". Blank for a folder Applied Epic does not list.
+fun folderPath(id, byId) = pathNames(id, byId, []) joinBy " › "
+
+// Folder row for the component: its path and whether it has sub folders, from the full folder list.
+fun folderRow(f, allFolders, byId) = {
+    id: f.id,
+    name: f.name,
+    parentId: f.parentId,
+    path: if (isBlank(folderPath(f.id, byId))) f.name else folderPath(f.id, byId),
+    hasChildren: (allFolders default []) some ((c) -> c.parentId == f.id)
+}
+
+// File row plus the path of its folder (blank when the file has no folder).
+fun toFileWithPath(att, byId, previewMaxBytes, previewTypes, largeFileBytes) = do {
+    var row = toFile(att, previewMaxBytes, previewTypes, largeFileBytes)
+    ---
+    row ++ { folderPath: if (isBlank(row.folderId)) "" else folderPath(row.folderId, byId) }
+}
+
+// Search: name or description contains the text, ignoring case.
+fun fileMatches(row, needle) =
+    (lower(row.name default "") contains needle) or (lower(row.description default "") contains needle)
+
+// Applied Epic folder and attachment ids: letters, digits and dashes.
+fun isId(value) = (value default "") matches /^[A-Za-z0-9\-]{1,64}$/
+
+// Whole number from a request field, or the default.
+fun wholeNumber(value, fallback) = do {
+    var text = (value default "") as String
+    ---
+    if (text matches /^\d{1,9}$/) (text as Number) else fallback
 }
 
 // ============================================================ Uploads (epic-files-upload.xml)

@@ -1,0 +1,485 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+	xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+	xmlns:os="http://www.mulesoft.org/schema/mule/os"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+	<!-- Applied Epic files, loaded a piece at a time (PAN:29619): folder levels, folder counts, file pages and file search.
+	     Reached through POST /files/list with a "view" field (folders | counts | files | search); without it, /files/list
+	     answers as before. Every request also carries epicId, type and sfRecordId. Expected outcomes are HTTP 200 with a
+	     resultCode: OK, NOT_FOUND, REFUSED, UNAVAILABLE. Nothing is written to Salesforce and no file name or search text
+	     is logged (files are treated as protected health information). -->
+
+	<!-- Checks the request and runs its view. -->
+	<sub-flow name="epic-files-browse">
+		<ee:transform doc:name="Set Browse Request">
+			<ee:variables>
+				<ee:set-variable variableName="browse"><![CDATA[%dw 2.0
+import filterParam, wholeNumber from modules::epicFiles
+output application/java
+var maxLimit = 500
+var limit = wholeNumber(payload.limit, 20)
+---
+{
+  view: lower(payload.view default ""),
+  epicId: trim(payload.epicId default ""),
+  "type": payload."type",
+  sfRecordId: payload.sfRecordId default "",
+  filterParam: filterParam(payload."type"),
+  parentId: trim(payload.parentId default ""),
+  folderId: trim(payload.folderId default ""),
+  nameContains: trim(payload.nameContains default ""),
+  searchText: trim(payload.searchText default ""),
+  folderIds: ((payload.folderIds default []) as Array) map trim(($ default "") as String),
+  includeAll: (payload.includeAll default false) == true,
+  offset: wholeNumber(payload.offset, 0),
+  limit: if (limit < 1) 1 else if (limit > maxLimit) maxLimit else limit
+}]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<ee:transform doc:name="Set Browse Check">
+			<ee:variables>
+				<ee:set-variable variableName="browseValid"><![CDATA[%dw 2.0
+import isId from modules::epicFiles
+import every from dw::core::Arrays
+output application/java
+var b = vars.browse
+var recordOk = not isBlank(b.epicId) and b.filterParam != null
+var folderOk = isBlank(b.folderId) or isId(b.folderId)
+---
+recordOk and (b.view match {
+  case "folders" -> (isBlank(b.parentId) or isId(b.parentId)) and sizeOf(b.nameContains) <= 100
+  case "counts" -> sizeOf(b.folderIds) <= 50 and (b.folderIds every isId($)) and (sizeOf(b.folderIds) > 0 or b.includeAll)
+  case "files" -> folderOk
+  case "search" -> folderOk and sizeOf(b.searchText) >= 2 and sizeOf(b.searchText) <= 100
+  else -> false
+})]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<choice doc:name="Valid request?">
+			<when expression="#[not vars.browseValid]">
+				<ee:transform doc:name="Set Refused Reply">
+					<ee:message>
+						<ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ resultCode: "REFUSED" }]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+			</when>
+			<otherwise>
+				<try doc:name="Read Applied Epic">
+					<choice doc:name="Which view?">
+						<when expression="#[vars.browse.view == 'folders']">
+							<flow-ref doc:name="Folder level or folder search" name="epic-files-folders" />
+						</when>
+						<when expression="#[vars.browse.view == 'counts']">
+							<flow-ref doc:name="Folder counts" name="epic-files-counts" />
+						</when>
+						<when expression="#[vars.browse.view == 'files']">
+							<flow-ref doc:name="One page of files" name="epic-files-page" />
+						</when>
+						<otherwise>
+							<flow-ref doc:name="File search" name="epic-files-search" />
+						</otherwise>
+					</choice>
+					<error-handler>
+						<on-error-continue type="ANY" logException="true" doc:name="Applied Epic failed">
+							<ee:transform doc:name="Set Browse Failure Reply">
+								<ee:message>
+									<ee:set-payload><![CDATA[%dw 2.0
+import failureCode from modules::epicFiles
+output application/json
+---
+{ resultCode: failureCode(error) }]]></ee:set-payload>
+								</ee:message>
+							</ee:transform>
+						</on-error-continue>
+					</error-handler>
+				</try>
+			</otherwise>
+		</choice>
+	</sub-flow>
+
+	<!-- Sets vars.allFolders: every Applied Epic folder as { id, name, parentId }. Folders are database-wide, so the list is
+	     kept in memory for files.folderCacheMinutes and used for paths and "has sub folders". -->
+	<sub-flow name="epic-files-all-folders">
+		<os:retrieve doc:name="Cached folders" key="all" objectStore="Epic_Files_Folder_Store" target="allFolders">
+			<os:default-value><![CDATA[#[[]]]]></os:default-value>
+		</os:retrieve>
+		<choice doc:name="Cached?">
+			<when expression="#[isEmpty(vars.allFolders)]">
+				<ee:transform doc:name="Set All Folders Request">
+					<ee:variables>
+						<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment-folder/v1/attachment-folders", query: { limit: "500", offset: "0" } }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<flow-ref doc:name="Get folders" name="applied-request" />
+				<ee:transform doc:name="Set All Folders">
+					<ee:variables>
+						<ee:set-variable variableName="allFolders"><![CDATA[%dw 2.0
+import toFolder from modules::epicFiles
+output application/java
+---
+(payload."_embedded".attachmentFolders default []) map toFolder($)]]></ee:set-variable>
+						<ee:set-variable variableName="folderOffsets"><![CDATA[%dw 2.0
+output application/java
+var total = (payload.total default 0) as Number
+var pages = ceil(total / 500)
+---
+if (pages <= 1) [] else ((1 to (pages - 1)) map ($ * 500))]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<foreach doc:name="Each further page" collection="#[vars.folderOffsets]">
+					<ee:transform doc:name="Set Folders Page Request">
+						<ee:variables>
+							<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment-folder/v1/attachment-folders", query: { limit: "500", offset: payload as String } }]]></ee:set-variable>
+						</ee:variables>
+					</ee:transform>
+					<flow-ref doc:name="Get folders" name="applied-request" />
+					<ee:transform doc:name="Set All Folders (next page)">
+						<ee:variables>
+							<ee:set-variable variableName="allFolders"><![CDATA[%dw 2.0
+import toFolder from modules::epicFiles
+output application/java
+---
+vars.allFolders ++ ((payload."_embedded".attachmentFolders default []) map toFolder($))]]></ee:set-variable>
+						</ee:variables>
+					</ee:transform>
+				</foreach>
+				<os:store doc:name="Cache folders" key="all" objectStore="Epic_Files_Folder_Store">
+					<os:value><![CDATA[#[vars.allFolders]]]></os:value>
+				</os:store>
+			</when>
+		</choice>
+	</sub-flow>
+
+	<!-- view = folders. In: parentId (blank = top level), offset, limit; or nameContains to search folder names at every level.
+	     Out: { resultCode, folders [id, name, parentId, path, hasChildren], total, offset }. -->
+	<sub-flow name="epic-files-folders">
+		<flow-ref doc:name="All folders (paths)" name="epic-files-all-folders" />
+		<ee:transform doc:name="Set Folder Level Request">
+			<ee:variables>
+				<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+var b = vars.browse
+---
+{
+  method: "GET",
+  path: "/epic/attachment-folder/v1/attachment-folders",
+  query: { limit: b.limit as String, offset: b.offset as String }
+    ++ (if (isBlank(b.nameContains)) { parentFolder: if (isBlank(b.parentId)) "null" else b.parentId } else { name_contains: b.nameContains })
+}]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<flow-ref doc:name="Get folders" name="applied-request" />
+		<ee:transform doc:name="Set Folders Reply">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+import toFolder, folderIndex, folderRow from modules::epicFiles
+output application/json
+var byId = folderIndex(vars.allFolders)
+---
+{
+  resultCode: "OK",
+  folders: (payload."_embedded".attachmentFolders default []) map folderRow(toFolder($), vars.allFolders, byId),
+  total: (payload.total default 0) as Number,
+  offset: vars.browse.offset
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+	</sub-flow>
+
+	<!-- view = counts. In: folderIds (one level of the tree, at most 50), includeAll.
+	     Out: { resultCode, counts [folderId, count], allCount }. A count is the files directly in that folder
+	     (include_subfolders=false); allCount is every file on the record. Applied Epic's total of a one-row page is read,
+	     files.countConcurrency calls at a time. A count that failed comes back as null. -->
+	<sub-flow name="epic-files-counts">
+		<ee:transform doc:name="Set Count Jobs">
+			<ee:variables>
+				<ee:set-variable variableName="countJobs"><![CDATA[%dw 2.0
+output application/java
+var b = vars.browse
+var record = { (b.filterParam): b.epicId, limit: "1" }
+---
+(b.folderIds distinctBy $ map { key: $, query: record ++ { folder: $, include_subfolders: "false" } })
+  ++ (if (b.includeAll) [{ key: "", query: record }] else [])]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<!-- One token before the parallel calls, so they all find it cached. -->
+		<flow-ref doc:name="Get token" name="applied-get-token" />
+		<parallel-foreach doc:name="Each count" collection="#[vars.countJobs]" maxConcurrency="${files.countConcurrency}">
+			<try doc:name="Count">
+				<ee:transform doc:name="Set Count Request">
+					<ee:variables>
+						<ee:set-variable variableName="countKey"><![CDATA[%dw 2.0
+output application/java
+---
+payload.key]]></ee:set-variable>
+						<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: payload.query }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<flow-ref doc:name="Get one attachment" name="applied-request" />
+				<ee:transform doc:name="Set Count">
+					<ee:message>
+						<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{ key: vars.countKey, count: (payload.total default 0) as Number }]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+				<error-handler>
+					<on-error-continue type="ANY" logException="true" doc:name="Count failed">
+						<ee:transform doc:name="Set Count Unknown">
+							<ee:message>
+								<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{ key: vars.countKey, count: null }]]></ee:set-payload>
+							</ee:message>
+						</ee:transform>
+					</on-error-continue>
+				</error-handler>
+			</try>
+		</parallel-foreach>
+		<ee:transform doc:name="Set Counts Reply">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+import every from dw::core::Arrays
+output application/json
+var results = payload map ($.payload default {})
+var folderCounts = results filter (not isBlank($.key))
+var all = (results filter isBlank($.key))[0]
+---
+{
+  resultCode: if (results every ($.count == null)) "UNAVAILABLE" else "OK",
+  counts: folderCounts map { folderId: $.key, count: $.count },
+  allCount: all.count default null
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+	</sub-flow>
+
+	<!-- view = files. In: folderId (blank = All files), offset, limit. Out: { resultCode, files, total, offset }.
+	     A folder shows only the files directly in it. Each file also has folderPath. A record Applied Epic doesn't know
+	     (no files on the first page of All files, and the record lookup answers 404): NOT_FOUND. -->
+	<sub-flow name="epic-files-page">
+		<flow-ref doc:name="All folders (paths)" name="epic-files-all-folders" />
+		<ee:transform doc:name="Set Files Page Request">
+			<ee:variables>
+				<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+var b = vars.browse
+---
+{
+  method: "GET",
+  path: "/epic/attachment/v2/attachments",
+  query: { (b.filterParam): b.epicId, limit: b.limit as String, offset: b.offset as String }
+    ++ (if (isBlank(b.folderId)) {} else { folder: b.folderId, include_subfolders: "false" })
+}]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<flow-ref doc:name="Get attachments" name="applied-request" />
+		<choice doc:name="Record without files?">
+			<when expression="#[isBlank(vars.browse.folderId) and vars.browse.offset == 0 and ((payload.total default 0) as Number) == 0]">
+				<ee:transform doc:name="Set Record Request">
+					<ee:variables>
+						<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+import recordPath from modules::epicFiles
+output application/java
+---
+{ method: "GET", path: recordPath(vars.browse."type", vars.browse.epicId) }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<flow-ref doc:name="Get the Applied Epic record" name="applied-request" target="appliedRecord" />
+			</when>
+		</choice>
+		<ee:transform doc:name="Set Files Page Reply">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+import folderIndex, toFileWithPath from modules::epicFiles
+output application/json
+var byId = folderIndex(vars.allFolders)
+---
+{
+  resultCode: "OK",
+  files: (payload."_embedded".attachments default []) filter ($.active default true)
+    map toFileWithPath($, byId, p('files.previewMaxBytes') as Number, p('files.previewTypes'), p('files.largeFileBytes') as Number),
+  total: (payload.total default 0) as Number,
+  offset: vars.browse.offset
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+	</sub-flow>
+
+	<!-- view = search. In: searchText (2 to 100 characters), folderId (blank = every file on the record; else that folder and its
+	     sub folders). Reads every file in scope, files.searchPageSize at a time: the first page gives the total, the rest run
+	     files.searchConcurrency at a time. Matches name or description, ignoring case.
+	     Out: { resultCode, files (at most files.searchMaxMatches), total, scanned, matchCount, stopped, capped }.
+	     stopped: not every file was read (files.searchMaxFiles or files.searchMaxSeconds reached, or a page failed).
+	     capped: more matches than were returned. -->
+	<sub-flow name="epic-files-search">
+		<ee:transform doc:name="Set Search Scope">
+			<ee:variables>
+				<ee:set-variable variableName="search"><![CDATA[%dw 2.0
+output application/java
+var b = vars.browse
+---
+{
+  startMs: now() as Number { unit: "milliseconds" },
+  needle: lower(b.searchText),
+  pageSize: p('files.searchPageSize') as Number,
+  scope: { (b.filterParam): b.epicId } ++ (if (isBlank(b.folderId)) {} else { folder: b.folderId, include_subfolders: "true" })
+}]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<flow-ref doc:name="All folders (paths)" name="epic-files-all-folders" />
+		<ee:transform doc:name="Set First Search Request">
+			<ee:variables>
+				<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: vars.search.scope ++ { limit: vars.search.pageSize as String, offset: "0" } }]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<flow-ref doc:name="Get first page" name="applied-request" />
+		<ee:transform doc:name="Set First Search Page">
+			<ee:variables>
+				<ee:set-variable variableName="searchFirst"><![CDATA[%dw 2.0
+import folderIndex, toFileWithPath, fileMatches from modules::epicFiles
+output application/java
+var byId = folderIndex(vars.allFolders)
+var rows = payload."_embedded".attachments default []
+---
+{
+  read: sizeOf(rows),
+  matches: (rows filter ($.active default true))
+    map toFileWithPath($, byId, p('files.previewMaxBytes') as Number, p('files.previewTypes'), p('files.largeFileBytes') as Number)
+    filter fileMatches($, vars.search.needle)
+}]]></ee:set-variable>
+				<ee:set-variable variableName="searchTotal"><![CDATA[%dw 2.0
+output application/java
+---
+(payload.total default 0) as Number]]></ee:set-variable>
+				<ee:set-variable variableName="searchOffsets"><![CDATA[%dw 2.0
+output application/java
+var size = vars.search.pageSize
+var toRead = min([(payload.total default 0) as Number, p('files.searchMaxFiles') as Number])
+var pages = ceil(toRead / size)
+---
+if (pages <= 1) [] else ((1 to (pages - 1)) map ($ * size))]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<choice doc:name="More pages?">
+			<when expression="#[not isEmpty(vars.searchOffsets)]">
+				<parallel-foreach doc:name="Each further page" collection="#[vars.searchOffsets]" maxConcurrency="${files.searchConcurrency}">
+					<choice doc:name="Time left?">
+						<when expression="#[((now() as Number { unit: 'milliseconds' }) - vars.search.startMs) &gt; ((p('files.searchMaxSeconds') as Number) * 1000)]">
+							<ee:transform doc:name="Set Page Skipped">
+								<ee:message>
+									<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{ read: 0, matches: [] }]]></ee:set-payload>
+								</ee:message>
+							</ee:transform>
+						</when>
+						<otherwise>
+							<try doc:name="Read page">
+								<ee:transform doc:name="Set Search Page Request">
+									<ee:variables>
+										<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: vars.search.scope ++ { limit: vars.search.pageSize as String, offset: payload as String } }]]></ee:set-variable>
+									</ee:variables>
+								</ee:transform>
+								<flow-ref doc:name="Get page" name="applied-request" />
+								<ee:transform doc:name="Set Search Page">
+									<ee:message>
+										<ee:set-payload><![CDATA[%dw 2.0
+import folderIndex, toFileWithPath, fileMatches from modules::epicFiles
+output application/java
+var byId = folderIndex(vars.allFolders)
+var rows = payload."_embedded".attachments default []
+---
+{
+  read: sizeOf(rows),
+  matches: (rows filter ($.active default true))
+    map toFileWithPath($, byId, p('files.previewMaxBytes') as Number, p('files.previewTypes'), p('files.largeFileBytes') as Number)
+    filter fileMatches($, vars.search.needle)
+}]]></ee:set-payload>
+									</ee:message>
+								</ee:transform>
+								<error-handler>
+									<on-error-continue type="ANY" logException="true" doc:name="Page failed">
+										<ee:transform doc:name="Set Page Failed">
+											<ee:message>
+												<ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{ read: 0, matches: [] }]]></ee:set-payload>
+											</ee:message>
+										</ee:transform>
+									</on-error-continue>
+								</error-handler>
+							</try>
+						</otherwise>
+					</choice>
+				</parallel-foreach>
+				<ee:transform doc:name="Set Search Pages">
+					<ee:variables>
+						<ee:set-variable variableName="searchPages"><![CDATA[%dw 2.0
+output application/java
+---
+payload map ($.payload default { read: 0, matches: [] })]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+			</when>
+			<otherwise>
+				<ee:transform doc:name="Set No Further Pages">
+					<ee:variables>
+						<ee:set-variable variableName="searchPages"><![CDATA[%dw 2.0
+output application/java
+---
+[]]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+			</otherwise>
+		</choice>
+		<ee:transform doc:name="Set Search Reply">
+			<ee:message>
+				<ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var pages = [vars.searchFirst] ++ vars.searchPages
+var matches = flatten(pages map $.matches)
+var maxMatches = p('files.searchMaxMatches') as Number
+var scanned = sum(pages map $.read)
+---
+{
+  resultCode: "OK",
+  files: if (sizeOf(matches) > maxMatches) matches[0 to (maxMatches - 1)] else matches,
+  total: vars.searchTotal,
+  scanned: scanned,
+  matchCount: sizeOf(matches),
+  stopped: scanned < vars.searchTotal,
+  capped: sizeOf(matches) > maxMatches
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<logger level="INFO" doc:name="Log search size" message="#[output text/plain --- 'files search: ' ++ (vars.searchTotal as String) ++ ' files in scope, ' ++ (payload.scanned as String) ++ ' read, ' ++ (payload.matchCount as String) ++ ' matches, ' ++ (((now() as Number { unit: 'milliseconds' }) - vars.search.startMs) as String) ++ ' ms' ++ (if (payload.stopped) ', stopped' else '')]" />
+	</sub-flow>
+</mule>
