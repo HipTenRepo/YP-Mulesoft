@@ -48,6 +48,17 @@ files:
   # Files over this size get largeFile = true (the page warns they may take longer to open).
   largeFileBytes: "52428800"
   storageTimeoutMs: "60000"
+  # Folder tree, counts, file pages and search (epic-files-browse.xml).
+  # How long the folder list is kept in memory, and how many count calls run at once.
+  folderCacheMinutes: "10"
+  countConcurrency: "5"
+  # Search reads searchPageSize files per call, searchConcurrency calls at a time, and stops after searchMaxFiles files
+  # or searchMaxSeconds (what it found so far comes back with stopped = true). At most searchMaxMatches matches are returned.
+  searchPageSize: "500"
+  searchConcurrency: "4"
+  searchMaxFiles: "10000"
+  searchMaxSeconds: "25"
+  searchMaxMatches: "500"
   # Uploads to Applied Epic (epic-files-upload.xml).
   upload:
     # One sweep every sweepMinutes: due retries, files still waiting or received but not deleted (created more than

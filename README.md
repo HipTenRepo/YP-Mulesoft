@@ -11,8 +11,8 @@ Source: https://github.com/HipTenRepo/YP-Mulesoft (private). Keep this README cu
 | Mule → Salesforce (JWT bearer) | Works for YPHTDEV1 (local) and YPUAT (the Sandbox app) |
 | Salesforce → Mule (Named Credential + Client ID Enforcement) | Credentials and policy in place, verified with curl. Salesforce-side callers (files component) being built |
 | HTTPS listener | Self-signed cert per env, TLS 1.2/1.3 only |
-| Applied Epic leg | OAuth client credentials against the Applied Epic sandbox (S1). Used by `/connection-test` and the files endpoints |
-| Files (PAN:29619) | List, preview and download tested locally against S1. See "Applied Epic files" |
+| Applied Epic leg | OAuth client credentials against the Applied Epic sandbox (S2). Used by `/connection-test` and the files endpoints |
+| Files (PAN:29619) | List, folder paging, counts, search, preview and download, on the dev and uat apps against S2. See "Applied Epic files" |
 | Production | Not set up (config has TODO placeholders) |
 
 ## Architecture
@@ -41,7 +41,7 @@ Browser (preview frame / new tab) ──/download/{token}, no client credentials
 |---|---|
 | `GET /health` | `{status: "UP", application, environment, timestamp}` |
 | `POST /connection-test` | Reads the integration user's own User record in Salesforce via JWT and reads one client from Applied Epic. Reports `CONNECTED` or `FAILED` for each leg |
-| `POST /files/list` | One page of the folders and files of an Applied Epic client, opportunity or policy |
+| `POST /files/list` | One page of the folders and files of an Applied Epic client, opportunity or policy. With `view` set: one folder level, folder counts, one page of a folder's files, or a file search (see "Applied Epic files") |
 | `POST /files/link` | A short-lived link to preview or download one file, checked against the record. Writes the audit row |
 | `GET /download/{token}` | Public. Streams the file to the browser. The token is its only lock |
 | `/console` | APIkit console |
@@ -67,7 +67,7 @@ Browser (preview frame / new tab) ──/download/{token}, no client credentials
 
 ## Environments
 
-Anypoint has two environments, Sandbox and Production. **Sandbox runs one app per org**: `yp-mulesoft-dev` for YPHTDEV1 and `yp-mulesoft-uat` for YPUAT. Each org's Named Credential `YP_MuleSoft` (and CSP trusted site) points at its own app; the repo holds the UAT URL, YPHTDEV1's is set in that org only. Uploads need this, because an app reads files back from the one org it logs in to. Both apps share API Manager instance 21216714, so the same client app credentials work for both. local, dev and uat all use the same Applied Epic sandbox credentials, for the S2 database (since 2026-12-07). The earlier apps (S1 with test client ABC TEST, then the one with test client TEST - HipTen Dev) are kept in the secure files but no longer used. Both apps have the persistent Object Store (Object Store v2) on, so upload locks, retries and sent markers survive a restart.
+Anypoint has two environments, Sandbox and Production. **Sandbox runs one app per org**: `yp-mulesoft-dev` for YPHTDEV1 and `yp-mulesoft-uat` for YPUAT. Each org's Named Credential `YP_MuleSoft` (and CSP trusted site) points at its own app; the repo holds the UAT URL, YPHTDEV1's is set in that org only. Uploads need this, because an app reads files back from the one org it logs in to. Both apps share API Manager instance 21216714, so the same client app credentials work for both. local, dev and uat all use the same Applied Epic sandbox credentials, for the S2 database (since 2026-12-11). The S1 app (`applied.previousS1`, used 2026-12-10 to 2026-12-11 for the large-volume tests, about 970,000 files) and the one with test client TEST - HipTen Dev (`applied.previousS1B`) are kept in the secure files but no longer used. To switch, swap the encrypted `clientId`/`clientSecret` pair with the kept one (same `mule.key`) and redeploy; the Applied token is cached in memory only, so a restart drops the old one. Both apps have the persistent Object Store (Object Store v2) on, so upload locks, retries and sent markers survive a restart.
 
 | `mule.env` | Anypoint env | CloudHub app | Salesforce org | Integration username |
 |---|---|---|---|---|
@@ -115,9 +115,16 @@ java -cp ~/AnypointStudio/tools/secure-properties-tool.jar com.mulesoft.tools.Se
 
 Stories PAN:29554 (feature), 29615 (Apex), 29617 (component), 29619 (this API).
 
-- **List**: one Applied Epic page per call (`files.pageSize`, 50). `nextPageToken` is Applied's offset of the next page, blank on the last. Folders come on page 1 (Applied's folder list is agency-wide). Inactive files are left out. Each file has `available` (Applied status OK), `tooLarge`, `canPreview` (available, PDF or image, not too large) and `largeFile` (over `files.largeFileBytes`; the page shows that it may take longer to open). A record Applied doesn't know answers `NOT_FOUND`.
-- **Link**: reads the file from Applied and checks it is on the given record (`REFUSED` otherwise). `NOT_AVAILABLE` when the file is inactive, not OK, or Applied sends no download URL (most files in the S1 sandbox, any size). Preview only for `files.previewTypes`. The link is `https://<host Salesforce called>/api/download/<token>` (from `X-Forwarded-Host` on CloudHub, `Host` locally): 64 random hex characters, stored in the Object Store `Epic_Files_Link_Store` for `files.linkTtlMinutes`. A download link works once; a preview link can be reopened until it expires.
-- **Download**: gets a fresh signed URL from Applied and streams the file without buffering. Content type from an allow list, `inline` for previews (framed only by `files.frameAncestors`, images sandboxed), `attachment` for downloads (never framed), `nosniff`, `no-store`, `no-referrer`. Expired or used link: 404. Applied or storage failure: 502 and an Error row.
+- **List**: one Applied Epic page per call (`files.pageSize`, 50). `nextPageToken` is Applied's offset of the next page, blank on the last. Folders come on page 1 (Applied's folder list is agency-wide). Inactive files are left out. Each file has `available` (Applied status OK), `tooLarge`, `canPreview` (available, PDF or image, not too large) `largeFile` (over `files.largeFileBytes`; the page shows that it may take longer to open) and `linkedTo` (what the file is attached to in Applied, from its `attachedTos`: "Policy FSF16738141 001 - Prop", several joined with ", ", or "Activity" / "Client" when that is all) and `importantPolicyDocument`. A record Applied doesn't know answers `NOT_FOUND`.
+- **Link**: reads the file from Applied and checks it is on the given record (`REFUSED` otherwise). `NOT_AVAILABLE` when the file is inactive, not OK, or Applied sends no download URL. Preview only for `files.previewTypes`. The link is `https://<host Salesforce called>/api/download/<token>` (from `X-Forwarded-Host` on CloudHub, `Host` locally): 64 random hex characters, stored in the Object Store `Epic_Files_Link_Store` for `files.linkTtlMinutes`. A download link works once; a preview link can be reopened until it expires.
+- **Download**: gets a fresh signed URL from Applied and streams the file without buffering. Content type from an allow list, `inline` for previews, `attachment` for downloads. Both can be framed only by `files.frameAncestors` (images previews also sandboxed): the Salesforce page downloads through a hidden frame so the user stays on the page. `nosniff`, `no-store`, `no-referrer`. Expired or used link: 404. Applied or storage failure: 502 and an Error row.
+- **Browsing a page at a time** (`epic-files-browse.xml`): `POST /files/list` with `view` set. The old list (no `view`) still works.
+  - `folders`: one folder level by `parentId` (blank = top level), `offset`/`limit` (default 20, at most 500), with `total`. With `nameContains`, folders at any level whose name contains the text, flat, each with its `path` ("Claims › Photos"). Paths come from the full folder list, cached in `Epic_Files_Folder_Store` for `files.folderCacheMinutes`.
+  - `counts`: direct file count per folder in `folderIds` (at most 50) and, with `includeAll`, of the whole record. One Applied call per folder (`limit=1`, `include_subfolders=false`, read `total`), `files.countConcurrency` at a time. A failed count comes back as `null`.
+  - `files`: one page of the files directly in `folderId` (with `includeSubfolders` true: also those in its sub folders), or of every file when blank, with `total` and each file's `folderPath`.
+  - **Important policy documents first** (`files` and `search`): files flagged `importantPolicyDocument` in Applied Epic come before the rest. Sorting one page doesn't work with paging, so the flow reads every flagged file in scope first (`importantPolicyDocument=true`, 500 per call; they are few), fills the page from them, and reads the rest with `importantPolicyDocument=false`, its offset moved back by the number of flagged files (`pageSplit` and `stitchPage` in `modules/epicFiles.dwl`). `total` is both totals. Search matches the flagged files first, then scans the others. Each file has `importantPolicyDocument` (true/false). Folder counts are unchanged. The flag can only be set in Epic, not through the API.
+  - `search`: file name or description contains `searchText` (2 to 100 characters, any case), in `folderId` and its sub folders, or in every file when blank. Reads `files.searchPageSize` files per Applied call, `files.searchConcurrency` calls at a time, and returns up to `files.searchMaxMatches` matches. Stops after `files.searchMaxFiles` files or `files.searchMaxSeconds` and then says `stopped` = true. The log line has counts and timings only, never the search text.
+  - Each answer has `resultCode` (`OK`, `NOT_FOUND`, `REFUSED`, `UNAVAILABLE`). No Log__c row: Salesforce logs its own failures.
 - **Log__c rows**: one Info / Resolved row per link handed out (PREVIEWED or DOWNLOADED), one Error / New row per failed download. Never the file name, description or contents (files are treated as protected health information). Written in the background; a rejected row is logged as a WARN.
 
 | `files.*` setting | Meaning |
@@ -129,6 +136,10 @@ Stories PAN:29554 (feature), 29615 (Apex), 29617 (component), 29619 (this API).
 | `largeFileBytes` | Files over this size get `largeFile` = true (50 MB) |
 | `previewTypes` | Extensions that can be previewed: `pdf,png,jpg,jpeg,gif` |
 | `storageTimeoutMs` | Timeout for the file storage request (60 s) |
+| `folderCacheMinutes` | How long the full folder list is cached for paths (10) |
+| `countConcurrency` | Count calls to Applied at the same time (5) |
+| `searchPageSize`, `searchConcurrency` | Files per Applied call (500) and calls at the same time (4) during a search |
+| `searchMaxFiles`, `searchMaxSeconds`, `searchMaxMatches` | Where a search stops: 10,000 files read, 25 s, 500 matches |
 
 ### Uploads (PAN:29620, not deployed yet)
 
@@ -138,7 +149,8 @@ A producer adds a file in Salesforce. The upload service (PAN:29616) marks the C
 2. Check the Applied record and folder exist (404: held at once, `TARGET_NOT_FOUND` / `FOLDER_REFUSED`).
 3. `POST /attachments` with `description`, `folder`, `receivedOn`, `attachTo` (`ACCOUNT`, `OPPORTUNITY` or `POLICY`) and `uploadFileName`. The attachment id is kept in `Epic_Files_Upload_State_Store` at once, so a retry reuses it instead of creating a second one. After an unclear failure the retry first searches Applied for it, in every file status (Applied's list returns only `OK` files unless asked). A reused attachment that is `OK` is done; `PENDING` gets a new upload URL; `UNAVAILABLE` (created, file never arrived; Applied refuses a new upload URL for it) is set inactive and replaced with a new one.
 4. Stream `VersionData` from Salesforce to the signed `uploadUrl` (`PUT`, `application/octet-stream`), never in memory, within `files.upload.timeoutMs` (60 minutes), then wait for Applied's file status `OK` (`QUARANTINED`: held at once, an assumption: Applied doesn't document it).
-5. Epic Send Status = Epic Received, delete the Content Document (it goes to the Recycle Bin like any delete), set the file's open `Log__c` row to Resolved. A later call for a file already sent and deleted does nothing.
+5. Policy only: add the attachment to every line of the policy (`GET /epic/policy/v2/lines?policy=`, then `POST /lines/{lineId}/additional-attachments { attachment }`), skipping a line that already has it. Epic's policy screen lists files only under a line's Additional Attachments; `attachTo POLICY` alone doesn't put them there. Needs Epic Aug 2026 or later and the scope `epic/additional-attachments`. A failure here is short-term: the retry adds it.
+6. Epic Send Status = Epic Received, delete the Content Document (it goes to the Recycle Bin like any delete), set the file's open `Log__c` row to Resolved. A later call for a file already sent and deleted does nothing.
 
 One scheduled job, the sweep, runs every 5 minutes (`files.upload.sweepMinutes`). It queries Salesforce for files still at Sending to Epic or Epic Received and sends those that are due. A short-term failure waits 5, 10, 15, 20, then 30 minutes before the next try (`files.upload.retryWaitMinutes`, stored per file in `Epic_Files_Upload_State_Store`, so it survives a restart); after the last, the file is held: Send Failed and its `Log__c` row Parked (`UPLOAD_PARKED`). Permanent failures (folder or record missing, Applied rejects or quarantines the file) are held at once (`FOLDER_REFUSED`, `TARGET_NOT_FOUND`, `FILE_REJECTED`). The sweep also picks up lost calls, restarts and failed deletes, and an admin resend (status set back to Sending to Epic) starts a fresh run and sets the row back to New with Resent By / Resent At. One `Log__c` row per file, keyed on `ht_Content_Version_Id__c` and shared with the upload service. Ids and codes only.
 
@@ -200,7 +212,7 @@ All under `~/.yp-secrets/mulesoft/`, never in this folder or any repo:
 ## Open items
 
 - Applied Epic production credentials (after the AC6 designation).
-- Files: Applied Epic sends no download URL for most S1 files (asked Applied); preview size limit sign-off; 20 s Applied timeout from PAN:29619 not set yet (30 s today).
+- Files: preview size limit sign-off; 20 s Applied timeout from PAN:29619 not set yet (30 s today).
 - Audit and error rows for YPHTDEV1 calls land in YPUAT, and YPUAT needs Log__c and PAN:29621 (YP_Log_Writer) before they are accepted.
 - IP restriction (AC3).
 - Prod: integration user, key pair + certificate, External Client App, CloudHub app, API Manager instance.

@@ -1,7 +1,7 @@
 %dw 2.0
 // Helpers for epic-files.xml (Applied Epic files: list, link, download).
 import encodeURIComponent from dw::core::URL
-import some from dw::core::Arrays
+import some, drop, take from dw::core::Arrays
 
 // Salesforce record type -> Applied Epic attachments filter. Null = not supported.
 fun filterParam(epicType) =
@@ -29,6 +29,46 @@ fun isTooLarge(size, previewMaxBytes) = (previewMaxBytes > 0) and (size > previe
 // Over the size where opening may be slow. largeFileBytes 0 = never.
 fun isLargeFile(size, largeFileBytes) = (largeFileBytes > 0) and (size > largeFileBytes)
 
+// Words for Applied Epic attachedTo types. Others are shown as their type in plain words.
+var linkTypeLabels = {
+    POLICY: "Policy",
+    LINE: "Line",
+    OPPORTUNITY: "Opportunity",
+    CLAIM: "Claim",
+    CERTIFICATE: "Certificate",
+    EVIDENCE: "Evidence",
+    QUOTE: "Quote",
+    SERVICE: "Service",
+    CARRIER_SUBMISSION: "Carrier submission",
+    MARKETING_SUBMISSION: "Marketing submission",
+    CANCELLATION: "Cancellation",
+    RECONCILIATION: "Reconciliation",
+    GOVERNMENT_RECONCILIATION: "Government reconciliation",
+    DISBURSEMENT: "Disbursement"
+}
+
+fun linkTypeLabel(linkType) = do {
+    var t = upper(linkType default "")
+    var words = lower(t) replace "_" with " "
+    ---
+    linkTypeLabels[t] default (
+        if (isBlank(words)) "Other"
+        else upper(words[0]) ++ (if (sizeOf(words) > 1) words[1 to -1] else "")
+    )
+}
+
+// What the file is attached to in Applied Epic, from the list reply itself (no extra call):
+// "Policy FSF16738141 001 - Prop", several joined with ", "; "Activity" or "Client" when that is all.
+fun linkedTo(attachedTos) = do {
+    var links = attachedTos default []
+    var named = links filter (not (["ACCOUNT", "ACTIVITY"] contains upper($."type" default "")))
+        map trim(linkTypeLabel($."type") ++ " " ++ ($.description default ""))
+    ---
+    if (not isEmpty(named)) ((named distinctBy $) map ($ as String)) joinBy ", "
+    else if (links some ((l) -> upper(l."type" default "") == "ACTIVITY")) "Activity"
+    else "Client"
+}
+
 // Applied Epic attachment -> file row for the files component.
 fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
     var file = att.file default {}
@@ -48,9 +88,12 @@ fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
         tooLarge: isTooLarge(size, previewMaxBytes),
         // What /files/link would accept with mode=preview: available, a preview type (PDF or image), not too large.
         canPreview: available and isPreviewType(ext, previewTypes) and (not isTooLarge(size, previewMaxBytes)),
-        largeFile: isLargeFile(size, largeFileBytes)
+        largeFile: isLargeFile(size, largeFileBytes),
+        linkedTo: linkedTo(att.attachedTos),
+        importantPolicyDocument: (att.importantPolicyDocument default false) == true
     }
 }
+
 
 // The file must be on the Applied Epic record the producer is on.
 // Client: the attachment's account. Opportunity / Policy: one of its attachedTos.
@@ -97,7 +140,7 @@ fun contentDisposition(kind, name) = do {
 
 // Response headers for GET /download/{token}.
 // Preview: inline, framed only by the environment's Lightning domains; images also sandboxed.
-// Download: attachment, never framed.
+// Download: attachment, framed only by the same domains, so the page can save it through a hidden frame.
 fun responseHeaders(link, frameAncestors) = do {
     var preview = link.mode == "preview"
     var isImage = contentType(link.extension) startsWith "image/"
@@ -105,13 +148,78 @@ fun responseHeaders(link, frameAncestors) = do {
     {
         "Content-Type": if (preview or contentTypes[lower(link.extension default "")] != null) contentType(link.extension) else "application/octet-stream",
         "Content-Disposition": contentDisposition(if (preview) "inline" else "attachment", link.name),
-        "Content-Security-Policy":
-            if (preview) ("frame-ancestors " ++ frameAncestors ++ (if (isImage) "; sandbox" else ""))
-            else "frame-ancestors 'none'",
+        "Content-Security-Policy": "frame-ancestors " ++ frameAncestors ++ (if (preview and isImage) "; sandbox" else ""),
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer"
     }
+}
+
+// ============================================================ Folder tree, counts, file pages, search (epic-files-browse.xml)
+
+// Applied Epic folder -> { id, name, parentId }. parentFolder is an id, or an object when embedded.
+fun toFolder(f) = {
+    id: f.id,
+    name: f.name default "",
+    parentId: if (f.parentFolder is Object) (f.parentFolder.id default "") else (f.parentFolder default "")
+}
+
+// Folders by id, for path lookups.
+fun folderIndex(folders) = { ((folders default []) map { ($.id): $ }) }
+
+// Names from the top folder down to this one. A missing parent or a loop ends the path.
+fun pathNames(id, byId, seen) =
+    if (isBlank(id) or (seen contains id) or (byId[id] == null)) []
+    else pathNames(byId[id].parentId, byId, seen << id) << (byId[id].name default "")
+
+// "Claims › Photos". Blank for a folder Applied Epic does not list.
+fun folderPath(id, byId) = pathNames(id, byId, []) joinBy " › "
+
+// Folder row for the component: its path and whether it has sub folders, from the full folder list.
+fun folderRow(f, allFolders, byId) = {
+    id: f.id,
+    name: f.name,
+    parentId: f.parentId,
+    path: if (isBlank(folderPath(f.id, byId))) f.name else folderPath(f.id, byId),
+    hasChildren: (allFolders default []) some ((c) -> c.parentId == f.id)
+}
+
+// File row plus the path of its folder (blank when the file has no folder).
+fun toFileWithPath(att, byId, previewMaxBytes, previewTypes, largeFileBytes) = do {
+    var row = toFile(att, previewMaxBytes, previewTypes, largeFileBytes)
+    ---
+    row ++ { folderPath: if (isBlank(row.folderId)) "" else folderPath(row.folderId, byId) }
+}
+
+// Important policy documents come first. One page of offset/limit over [flagged files] ++ [other files]:
+// how many flagged files it takes from offset, and the offset and count of the other files after them.
+fun pageSplit(importantCount: Number, offset: Number, limit: Number) = do {
+    var left = importantCount - offset
+    var fromImportant = if (left <= 0) 0 else if (left > limit) limit else left
+    ---
+    {
+        importantTake: fromImportant,
+        otherOffset: if (offset > importantCount) offset - importantCount else 0,
+        otherTake: limit - fromImportant
+    }
+}
+
+// The page's rows: the flagged files from offset, then the first otherTake of otherRows (read from otherOffset).
+fun stitchPage(importantRows, otherRows, offset, split) =
+    (((importantRows default []) drop offset) take split.importantTake) ++ ((otherRows default []) take split.otherTake)
+
+// Search: name or description contains the text, ignoring case.
+fun fileMatches(row, needle) =
+    (lower(row.name default "") contains needle) or (lower(row.description default "") contains needle)
+
+// Applied Epic folder and attachment ids: letters, digits and dashes.
+fun isId(value) = (value default "") matches /^[A-Za-z0-9\-]{1,64}$/
+
+// Whole number from a request field, or the default.
+fun wholeNumber(value, fallback) = do {
+    var text = (value default "") as String
+    ---
+    if (text matches /^\d{1,9}$/) (text as Number) else fallback
 }
 
 // ============================================================ Uploads (epic-files-upload.xml)
