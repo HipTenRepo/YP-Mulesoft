@@ -1,7 +1,7 @@
 %dw 2.0
 // Helpers for epic-files.xml (Applied Epic files: list, link, download).
 import encodeURIComponent from dw::core::URL
-import some from dw::core::Arrays
+import some, drop, take from dw::core::Arrays
 
 // Salesforce record type -> Applied Epic attachments filter. Null = not supported.
 fun filterParam(epicType) =
@@ -89,7 +89,8 @@ fun toFile(att, previewMaxBytes, previewTypes, largeFileBytes) = do {
         // What /files/link would accept with mode=preview: available, a preview type (PDF or image), not too large.
         canPreview: available and isPreviewType(ext, previewTypes) and (not isTooLarge(size, previewMaxBytes)),
         largeFile: isLargeFile(size, largeFileBytes),
-        linkedTo: linkedTo(att.attachedTos)
+        linkedTo: linkedTo(att.attachedTos),
+        importantPolicyDocument: (att.importantPolicyDocument default false) == true
     }
 }
 
@@ -189,6 +190,23 @@ fun toFileWithPath(att, byId, previewMaxBytes, previewTypes, largeFileBytes) = d
     ---
     row ++ { folderPath: if (isBlank(row.folderId)) "" else folderPath(row.folderId, byId) }
 }
+
+// Important policy documents come first. One page of offset/limit over [flagged files] ++ [other files]:
+// how many flagged files it takes from offset, and the offset and count of the other files after them.
+fun pageSplit(importantCount: Number, offset: Number, limit: Number) = do {
+    var left = importantCount - offset
+    var fromImportant = if (left <= 0) 0 else if (left > limit) limit else left
+    ---
+    {
+        importantTake: fromImportant,
+        otherOffset: if (offset > importantCount) offset - importantCount else 0,
+        otherTake: limit - fromImportant
+    }
+}
+
+// The page's rows: the flagged files from offset, then the first otherTake of otherRows (read from otherOffset).
+fun stitchPage(importantRows, otherRows, offset, split) =
+    (((importantRows default []) drop offset) take split.importantTake) ++ ((otherRows default []) take split.otherTake)
 
 // Search: name or description contains the text, ignoring case.
 fun fileMatches(row, needle) =
