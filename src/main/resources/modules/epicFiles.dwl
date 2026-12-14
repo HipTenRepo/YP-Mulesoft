@@ -57,12 +57,24 @@ fun linkTypeLabel(linkType) = do {
     )
 }
 
+// One link as "<type> <description>". Applied Epic starts some descriptions with the type already
+// ("Opportunity - Renewal 2027"); that start is dropped so the type is not shown twice.
+fun linkText(link) = do {
+    var label = linkTypeLabel(link."type")
+    var description = trim(link.description default "")
+    var rest = if (lower(description) startsWith lower(label ++ " - ")) trim(description[sizeOf(label) + 3 to -1] default "")
+        else if (lower(description) == lower(label)) ""
+        else description
+    ---
+    trim(label ++ " " ++ rest)
+}
+
 // What the file is attached to in Applied Epic, from the list reply itself (no extra call):
 // "Policy FSF16738141 001 - Prop", several joined with ", "; "Activity" or "Client" when that is all.
 fun linkedTo(attachedTos) = do {
     var links = attachedTos default []
     var named = links filter (not (["ACCOUNT", "ACTIVITY"] contains upper($."type" default "")))
-        map trim(linkTypeLabel($."type") ++ " " ++ ($.description default ""))
+        map linkText($)
     ---
     if (not isEmpty(named)) ((named distinctBy $) map ($ as String)) joinBy ", "
     else if (links some ((l) -> upper(l."type" default "") == "ACTIVITY")) "Activity"
@@ -215,6 +227,12 @@ fun fileMatches(row, needle) =
 // Applied Epic folder and attachment ids: letters, digits and dashes.
 fun isId(value) = (value default "") matches /^[A-Za-z0-9\-]{1,64}$/
 
+// An Applied Epic attachment id: a UUID, nothing before or after it.
+fun isUuid(value) = (value is String) and (value matches /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/)
+
+// The folder id of an Applied Epic attachment (an id, or an object when embedded); blank when it has no folder.
+fun attachmentFolderId(att) = if (att.folder is Object) (att.folder.id default "") else (att.folder default "")
+
 // Whole number from a request field, or the default.
 fun wholeNumber(value, fallback) = do {
     var text = (value default "") as String
@@ -235,12 +253,20 @@ fun uploadDescription(title) = do {
     trim(if (sizeOf(t) > 125) t[0 to 124] else t)
 }
 
-// File name Applied Epic stores: the title plus its extension, at most 255 characters.
-// Characters Windows refuses in file names (\ / : * ? " < > |) become "-".
+// File name Applied Epic stores: the title plus its extension, at most 255 characters (Applied's limit).
+// A longer name keeps its extension: the title part is shortened. Characters Windows refuses in file names
+// (\ / : * ? " < > |) become "-".
 fun uploadFileName(title, ext) = do {
-    var n = downloadName(trim((title default "") replace /[\\\/:*?"<>|]/ with "-"), lower(ext default ""))
+    var e = lower(ext default "")
+    var t = trim((title default "") replace /[\\\/:*?"<>|]/ with "-")
+    var n = downloadName(t, e)
+    // The title without the extension it may already end with.
+    var stem = if (isBlank(e) or not (lower(t) endsWith ("." ++ e))) t else t[0 to (sizeOf(t) - sizeOf(e) - 2)]
+    var keep = 255 - (if (isBlank(e)) 0 else sizeOf(e) + 1)
     ---
-    if (sizeOf(n) > 255) n[0 to 254] else n
+    if (sizeOf(n) <= 255) n
+    else if (isBlank(e) or keep < 1) n[0 to 254]
+    else trim(stem[0 to keep - 1]) ++ "." ++ e
 }
 
 // Retry waits, "5,10,15,20,30" -> [5, 10, 15, 20, 30]. One retry per value.
@@ -253,6 +279,20 @@ fun retryWaitMinutes(attempt, waits) = retryWaits(waits)[attempt - 1] default 0
 
 // UTC timestamp Salesforce SOQL and Applied Epic filters accept.
 fun utc(dt) = (dt >> "UTC") as String { format: "yyyy-MM-dd'T'HH:mm:ss'Z'" }
+
+// Why Applied Epic refused a call, from its error reply: the field messages ("Invalid file extension"), else its
+// detail. At most 500 characters. The file's name and title are taken out, so the reason can go in Log__c.
+fun appliedReason(reply, fileName, title) = do {
+    var fields = ((if (reply is Object) (reply.additionalDetails default []) else []) default [])
+        map ((if ($ is Object) ($.description default "") else "") as String) filter (not isBlank($))
+    var text = if (not isEmpty(fields)) (fields joinBy "; ")
+        else if (reply is Object) ((reply.detail default reply.message default reply.title default "") as String)
+        else ""
+    var clean = ([fileName default "", title default ""] filter (sizeOf($) > 2))
+        reduce ((name, acc = text) -> acc replace name with "[file name]")
+    ---
+    if (sizeOf(clean) > 500) clean[0 to 499] else clean
+}
 
 // A failed send -> { permanent, code }. Permanent: Applied Epic will never take the file, so no retries.
 // step = what was running: read | check | create | upload | confirm.

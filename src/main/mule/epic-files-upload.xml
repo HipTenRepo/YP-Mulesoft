@@ -26,8 +26,14 @@ http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/cu
 	<!-- ============================================================ POST /files/upload -->
 
 	<!-- In: { contentVersionId }. Out: 202 { resultCode: ACCEPTED, contentVersionId }. A file already on its way is left to
-	     the retry check or the sweep. -->
+	     the retry check or the sweep. An id with anything before or after it (a line break the spec's pattern lets
+	     through) answers 400. -->
 	<sub-flow name="epic-files-upload-accept">
+		<choice doc:name="Plain Content Version Id?">
+			<when expression="#[not ((payload.contentVersionId is String) and (payload.contentVersionId matches /^068[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/))]">
+				<raise-error doc:name="Not a Content Version Id" type="FILES:BAD_REQUEST" description="contentVersionId must be a Content Version Id (068...) and nothing else" />
+			</when>
+		</choice>
 		<ee:transform doc:name="Set Accepted Reply">
 			<ee:message>
 				<ee:set-payload><![CDATA[%dw 2.0
@@ -168,14 +174,26 @@ output application/java
 											<logger level="WARN" doc:name="Log resend update rejected" message="#[write({ message: 'resend Log__c update rejected by Salesforce', contentVersionId: vars.sweepFile.contentVersionId, errors: (payload.items default []) filter (not ($.successful default false)) map { message: $.message, statusCode: $.statusCode } }, 'application/json', { indent: false })]" />
 										</when>
 									</choice>
-									<try doc:name="Clear old state">
-										<os:remove doc:name="Remove state" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_State_Store" />
-										<error-handler>
-											<on-error-continue type="OS:KEY_NOT_FOUND" logException="false" doc:name="No state">
-												<logger level="DEBUG" doc:name="Log no state" message="No upload state to clear" />
-											</on-error-continue>
-										</error-handler>
-									</try>
+									<choice doc:name="Already in Applied Epic?">
+										<when expression="#[(vars.uploadState.accepted default false) == true and vars.uploadState.attachmentId != null]">
+											<!-- Held after Applied Epic took the file (POLICY_LINES_FAILED): keep its attachment, so the resend
+											     skips the create and the bytes and only redoes the policy step. -->
+											<os:store doc:name="Keep the attachment, fresh tries" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_State_Store">
+												<os:value><![CDATA[#[output application/java --- (vars.uploadState default {}) ++ { attempt: 1, nextAt: 0 }]]]></os:value>
+											</os:store>
+											<logger level="INFO" doc:name="Log resend keeps attachment" message="#['Upload ' ++ vars.upload.contentVersionId ++ ': already in Applied Epic (attachment ' ++ vars.uploadState.attachmentId ++ '), only the policy step is redone']" />
+										</when>
+										<otherwise>
+											<try doc:name="Clear old state">
+												<os:remove doc:name="Remove state" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_State_Store" />
+												<error-handler>
+													<on-error-continue type="OS:KEY_NOT_FOUND" logException="false" doc:name="No state">
+														<logger level="DEBUG" doc:name="Log no state" message="No upload state to clear" />
+													</on-error-continue>
+												</error-handler>
+											</try>
+										</otherwise>
+									</choice>
 									<flow-ref doc:name="Send" name="epic-files-upload-send" />
 								</when>
 								<otherwise>
@@ -215,6 +233,8 @@ output application/java
 		<ee:transform doc:name="Set Not Locked">
 			<ee:variables>
 				<ee:set-variable variableName="uploadLocked"><![CDATA[false]]></ee:set-variable>
+				<!-- The sweep sends files one after another in the same event: nothing from the last file's failure carries over. -->
+				<ee:set-variable variableName="appliedReason"><![CDATA[""]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
 		<try doc:name="Take the lock">
@@ -877,7 +897,9 @@ output application/java
 
 	<!-- Runs in the send's error handler. Short-term failure: the next try waits the next value of files.upload.retryWaitMinutes
 	     (5, 10, 15, 20, 30), picked up by the sweep; after the last one, hold. Permanent failure: hold at once. Holding = Send
-	     Failed on the file and the log row Parked. A file deleted in Salesforce before it was sent is logged and dropped. -->
+	     Failed on the file and the log row Parked. A hold after Applied Epic took the file (the policy step or the status
+	     save failed) keeps the upload state with the attachment id and parks as POLICY_LINES_FAILED: an admin resend only
+	     redoes the policy step. A file deleted in Salesforce before it was sent is logged and dropped. -->
 	<sub-flow name="epic-files-upload-failed">
 		<ee:transform doc:name="Set Failure">
 			<ee:variables>
@@ -886,15 +908,26 @@ import uploadFailure, retryCount from modules::epicFiles
 output application/java
 var f = uploadFailure(error, vars.uploadStep default "read")
 var attempt = (vars.upload.attempt default 1) as Number
+var step = vars.uploadStep default "read"
+var httpStatus = (error.errorMessage.attributes.statusCode default "") as String
 ---
 f ++ {
 	errorType: (error.errorType.namespace default "") ++ ":" ++ (error.errorType.identifier default ""),
-	httpStatus: (error.errorMessage.attributes.statusCode default "") as String,
-	step: vars.uploadStep default "read",
+	httpStatus: httpStatus,
+	step: step,
 	attempt: attempt,
 	gone: error.errorType.namespace == "FILES" and error.errorType.identifier == "FILE_GONE",
-	hold: f.permanent or attempt > retryCount(p('files.upload.retryWaitMinutes'))
+	hold: f.permanent or attempt > retryCount(p('files.upload.retryWaitMinutes')),
+	// Applied Epic already has the file: only the policy step (link) or the status save (finish) is left.
+	afterAccept: (["link", "finish"] contains step) and vars.attachmentId != null
 }]]></ee:set-variable>
+				<ee:set-variable variableName="appliedReason"><![CDATA[%dw 2.0
+import appliedReason from modules::epicFiles
+import try from dw::Runtime
+output application/java
+---
+if (isBlank((error.errorMessage.attributes.statusCode default "") as String)) ""
+else (try(() -> appliedReason(error.errorMessage.payload, vars.target.fileName, (vars.file default {}).Title)).result default "")]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
 		<logger level="WARN" doc:name="Log failure" message="#['Upload ' ++ vars.upload.contentVersionId ++ ' failed at ' ++ vars.failure.step ++ ' (try ' ++ (vars.failure.attempt as String) ++ '): ' ++ vars.failure.errorType ++ (if (isBlank(vars.failure.httpStatus)) '' else ' HTTP ' ++ vars.failure.httpStatus)]" />
@@ -917,6 +950,29 @@ output application/java
 { level: "Warning", status: "Resolved", code: "FILE_DELETED", errorType: vars.failure.errorType }]]></ee:set-variable>
 					</ee:variables>
 				</ee:transform>
+				<flow-ref doc:name="Write log row" name="epic-files-upload-log" />
+			</when>
+			<when expression="#[vars.failure.hold and vars.failure.afterAccept]">
+				<os:retrieve doc:name="Current upload state" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_State_Store" target="uploadState">
+					<os:default-value><![CDATA[#[{}]]]></os:default-value>
+				</os:retrieve>
+				<os:store doc:name="Keep the attachment" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_State_Store">
+					<os:value><![CDATA[#[%dw 2.0
+import mergeWith from dw::core::Objects
+output application/java
+---
+(vars.uploadState default {}) mergeWith { attachmentId: vars.attachmentId, accepted: true, nextAt: 0 }]]]></os:value>
+				</os:store>
+				<ee:transform doc:name="Set Held (in Applied Epic)">
+					<ee:variables>
+						<ee:set-variable variableName="uploadNewStatus"><![CDATA["Send Failed"]]></ee:set-variable>
+						<ee:set-variable variableName="uploadLog"><![CDATA[%dw 2.0
+output application/java
+---
+{ level: "Error", status: "Parked", code: "POLICY_LINES_FAILED", errorType: vars.failure.errorType }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<flow-ref doc:name="Send Failed" name="epic-files-upload-set-status" />
 				<flow-ref doc:name="Write log row" name="epic-files-upload-log" />
 			</when>
 			<when expression="#[vars.failure.hold]">
@@ -998,7 +1054,8 @@ payload.successful default false]]></ee:set-variable>
 	</sub-flow>
 
 	<!-- Creates or updates the file's one Log__c row (key ht_Content_Version_Id__c, shared with the upload service).
-	     vars.uploadLog = { level, status, code, errorType }. Ids and codes only, never the file name or Applied's reply. Never raises. -->
+	     vars.uploadLog = { level, status, code, errorType }. Ids and codes, plus Applied Epic's reason when it refused a
+	     call (vars.appliedReason, file name taken out). Never the file name or contents. Never raises. -->
 	<sub-flow name="epic-files-upload-log">
 		<ee:transform doc:name="Set Log Upsert">
 			<ee:variables>
@@ -1008,8 +1065,10 @@ output application/java
 var l = vars.uploadLog
 var f = vars.file default {}
 var fail = vars.failure default {}
+var reason = vars.appliedReason default ""
 var summary = "Applied Epic upload of file " ++ vars.upload.contentVersionId ++ ": " ++ l.code
 	++ (if (fail.attempt != null) " (try " ++ (fail.attempt as String) ++ ")" else "")
+	++ (if (isBlank(reason)) "" else " - " ++ reason)
 ---
 {
 	"type": "Log__c",
@@ -1032,6 +1091,7 @@ var summary = "Applied Epic upload of file " ++ vars.upload.contentVersionId ++ 
 			"Step: " ++ (fail.step default vars.uploadStep default ""),
 			"Error type: " ++ (l.errorType default ""),
 			"HTTP status: " ++ (if (isBlank(fail.httpStatus)) "none" else fail.httpStatus),
+			"Applied Epic reason: " ++ (if (isBlank(reason)) "none" else reason),
 			"Try: " ++ ((fail.attempt default vars.upload.attempt default 1) as String) ++ " of " ++ ((retryCount(p('files.upload.retryWaitMinutes')) + 1) as String),
 			"Started by: " ++ (vars.upload.trigger default ""),
 			"Content Version: " ++ vars.upload.contentVersionId,
