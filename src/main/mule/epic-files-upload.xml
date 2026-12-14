@@ -263,7 +263,7 @@ output application/java
 output application/java
 ---
 {
-	soql: "SELECT Id, ContentDocumentId, Title, FileExtension, ContentSize, CreatedById, Sync_to_Epic__c, Epic_Target_Record_Id__c,"
+	soql: "SELECT Id, ContentDocumentId, VersionNumber, Title, FileExtension, ContentSize, CreatedById, Sync_to_Epic__c, Epic_Target_Record_Id__c,"
 		++ " Epic_Target_Record_Type__c, Epic_Folder_Id__c, Epic_Send_Status__c FROM ContentVersion WHERE Id = ':id' AND IsLatest = true",
 	parameters: { id: vars.upload.contentVersionId }
 }]]></ee:set-variable>
@@ -674,7 +674,10 @@ payload.uploadUrl default ""]]></ee:set-variable>
 		</choice>
 	</sub-flow>
 
-	<!-- Streams the file from Salesforce straight to the signed URL. Nothing is held in memory. -->
+	<!-- Streams the file from Salesforce straight to the signed URL, a buffer at a time, so any size up to Salesforce's
+	     2 GB fits in memory. The request takes its Content-Length from the Salesforce response; a Content-Length header set
+	     here would make the HTTP connector read the whole file into memory first. Without a length from Salesforce the
+	     bytes go chunked, which Applied's storage accepts. -->
 	<sub-flow name="epic-files-upload-bytes">
 		<ee:transform doc:name="Set File Data Request">
 			<ee:variables>
@@ -682,13 +685,17 @@ payload.uploadUrl default ""]]></ee:set-variable>
 				<ee:set-variable variableName="salesforceRequest"><![CDATA[%dw 2.0
 output application/java
 ---
-{ contentVersionId: vars.upload.contentVersionId }]]></ee:set-variable>
+{ contentDocumentId: vars.file.ContentDocumentId, versionNumber: vars.file.VersionNumber default "1" }]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
 		<flow-ref doc:name="File data from Salesforce" name="salesforce-file-data" />
+		<choice doc:name="Size known?">
+			<when expression="#[isBlank(attributes.headers.'content-length' default '')]">
+				<logger level="WARN" doc:name="Log no size" message="#['Upload ' ++ vars.upload.contentVersionId ++ ': Salesforce sent no Content-Length, sending the bytes chunked']" />
+			</when>
+		</choice>
 		<http:request doc:name="Bytes to Applied Epic storage" config-ref="Epic_Files_Upload_HTTP_Config" method="${files.upload.storageMethod}" url="#[vars.uploadUrl]" target="storageResponse">
-			<http:body><![CDATA[#[payload]]]></http:body>
-			<http:headers><![CDATA[#[{ "Content-Type": p('files.upload.storageContentType'), "Content-Length": (vars.target.sizeBytes as String) }]]]></http:headers>
+			<http:headers><![CDATA[#[{ "Content-Type": p('files.upload.storageContentType') }]]]></http:headers>
 		</http:request>
 		<logger level="INFO" doc:name="Log bytes sent" message="#['Upload ' ++ vars.upload.contentVersionId ++ ': ' ++ (vars.target.sizeBytes as String) ++ ' bytes sent to Applied Epic storage']" />
 	</sub-flow>

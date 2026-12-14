@@ -56,15 +56,17 @@ http://www.mulesoft.org/schema/mule/salesforce http://www.mulesoft.org/schema/mu
 
 	<!-- ============================================================ REST call the connector can't make -->
 
-	<!-- vars.salesforceRequest = { contentVersionId }. Payload: the file's data as a stream, never loaded in memory.
-	     The stream can be read once: hand it straight to the next request. -->
+	<!-- vars.salesforceRequest = { contentDocumentId, versionNumber }. Payload: the file's data as a stream that can be
+	     read once: hand it straight to the next request. Read through Connect files content, which sends Content-Length
+	     (sObject VersionData answers chunked), so the stream carries its size and the upload can stream it on. -->
 	<sub-flow name="salesforce-file-data">
 		<flow-ref doc:name="Get REST token" name="salesforce-rest-token" />
 		<http:request doc:name="File data" config-ref="Salesforce_REST_HTTP_Config" method="GET"
-			url="#[vars.salesforceRest.instanceUrl ++ '/services/data/v' ++ p('salesforce.apiVersion') ++ '/sobjects/ContentVersion/' ++ vars.salesforceRequest.contentVersionId ++ '/VersionData']">
+			url="#[vars.salesforceRest.instanceUrl ++ '/services/data/v' ++ p('salesforce.apiVersion') ++ '/connect/files/' ++ vars.salesforceRequest.contentDocumentId ++ '/content']">
 			<non-repeatable-stream />
 			<http:body><![CDATA[#[null]]]></http:body>
 			<http:headers><![CDATA[#[{ Authorization: "Bearer " ++ vars.salesforceRest.accessToken }]]]></http:headers>
+			<http:query-params><![CDATA[#[{ versionNumber: vars.salesforceRequest.versionNumber as String }]]]></http:query-params>
 		</http:request>
 	</sub-flow>
 

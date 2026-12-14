@@ -66,9 +66,10 @@ http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/m
 	<os:object-store name="Epic_Files_Folder_Store" doc:name="Epic files folder store" persistent="false" maxEntries="5"
 		entryTtl="${files.folderCacheMinutes}" entryTtlUnit="MINUTES" expirationInterval="1" expirationIntervalUnit="MINUTES" />
 
-	<!-- Signed file URLs from Applied Epic (Google Cloud Storage). The host comes from each URL. -->
+	<!-- Signed file URLs from Applied Epic (Google Cloud Storage). The host comes from each URL.
+	     streamResponse: a preview or download is passed on as it arrives; without it the whole file is read into memory. -->
 	<http:request-config name="Epic_Files_Storage_HTTP_Config" doc:name="Epic files storage HTTP config" responseTimeout="${files.storageTimeoutMs}">
-		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
+		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" streamResponse="true" />
 	</http:request-config>
 
 	<!-- Applied Epic file uploads (epic-files-upload.xml). All persistent, so a restart or another replica carries on.
@@ -87,9 +88,10 @@ http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/m
 	</http:request-config>
 
 	<!-- Salesforce REST call the connector can't make (salesforce-client.xml): a file's data as a stream.
-	     Same integration user and key as Salesforce_Config. The host comes from the login's instance_url. -->
+	     Same integration user and key as Salesforce_Config. The host comes from the login's instance_url.
+	     streamResponse: the file goes on to Applied Epic as it arrives; without it the whole file is read into memory. -->
 	<http:request-config name="Salesforce_REST_HTTP_Config" doc:name="Salesforce REST HTTP config" responseTimeout="${files.upload.timeoutMs}">
-		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
+		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" streamResponse="true" />
 	</http:request-config>
 	<os:object-store name="Salesforce_REST_Token_Store" doc:name="Salesforce REST token store" persistent="false" maxEntries="5"
 		entryTtl="${salesforce.restTokenMinutes}" entryTtlUnit="MINUTES" expirationInterval="1" expirationIntervalUnit="MINUTES" />
