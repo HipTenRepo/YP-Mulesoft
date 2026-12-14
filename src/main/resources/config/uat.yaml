@@ -71,7 +71,7 @@ files:
     # A lock left by a run that died frees itself after lockMinutes. Sent markers are kept sentDays.
     lockMinutes: "120"
     sentDays: "7"
-    # Timeout for the file data read and the upload to Applied Epic storage (10 minutes).
+    # Timeout for the file data read and the upload to Applied Epic storage (60 minutes).
     timeoutMs: "3600000"
     # How the bytes go to Applied's signed URL. Not in Applied's spec; confirm with the first sandbox upload.
     storageMethod: "PUT"
