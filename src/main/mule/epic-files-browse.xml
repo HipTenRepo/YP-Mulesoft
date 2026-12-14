@@ -202,76 +202,102 @@ var byId = folderIndex(vars.allFolders)
 	</sub-flow>
 
 	<!-- view = counts. In: folderIds (one level of the tree, at most 50), includeAll.
-	     Out: { resultCode, counts [folderId, count], allCount }. A count is the files directly in that folder
-	     (include_subfolders=false); allCount is every file on the record. Applied Epic's total of a one-row page is read,
-	     files.countConcurrency calls at a time. A count that failed comes back as null. -->
+	     Out: { resultCode, counts [folderId, count], allCount }. Reads every file on the record, 500 per call (the first call
+	     gives the total, the other pages run files.countConcurrency at a time), and counts them per folder in memory.
+	     A count is the files directly in that folder; files without a folder count only in allCount (every file on the
+	     record). A record Applied Epic doesn't know (no files, and the record lookup answers 404): NOT_FOUND. -->
 	<sub-flow name="epic-files-counts">
-		<ee:transform doc:name="Set Count Jobs">
+		<ee:transform doc:name="Set First Count Request">
 			<ee:variables>
-				<ee:set-variable variableName="countJobs"><![CDATA[%dw 2.0
+				<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
 output application/java
 var b = vars.browse
-var record = { (b.filterParam): b.epicId, limit: "1" }
 ---
-(b.folderIds distinctBy $ map { key: $, query: record ++ { folder: $, include_subfolders: "false" } })
-  ++ (if (b.includeAll) [{ key: "", query: record }] else [])]]></ee:set-variable>
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: { (b.filterParam): b.epicId, limit: "500", offset: "0" } }]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
-		<!-- One token before the parallel calls, so they all find it cached. -->
-		<flow-ref doc:name="Get token" name="applied-get-token" />
-		<parallel-foreach doc:name="Each count" collection="#[vars.countJobs]" maxConcurrency="${files.countConcurrency}">
-			<try doc:name="Count">
-				<ee:transform doc:name="Set Count Request">
+		<flow-ref doc:name="Get first 500 files" name="applied-request" />
+		<ee:transform doc:name="Set Count Pages">
+			<ee:variables>
+				<ee:set-variable variableName="countFolders"><![CDATA[%dw 2.0
+import attachmentFolderId from modules::epicFiles
+output application/java
+---
+(payload."_embedded".attachments default []) filter ($.active default true) map attachmentFolderId($)]]></ee:set-variable>
+				<ee:set-variable variableName="countTotal"><![CDATA[%dw 2.0
+output application/java
+---
+(payload.total default 0) as Number]]></ee:set-variable>
+				<ee:set-variable variableName="countOffsets"><![CDATA[%dw 2.0
+output application/java
+var pages = ceil(((payload.total default 0) as Number) / 500)
+---
+if (pages <= 1) [] else ((1 to (pages - 1)) map ($ * 500))]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<choice doc:name="Record without files?">
+			<when expression="#[vars.countTotal == 0]">
+				<ee:transform doc:name="Set Record Request">
 					<ee:variables>
-						<ee:set-variable variableName="countKey"><![CDATA[%dw 2.0
-output application/java
----
-payload.key]]></ee:set-variable>
 						<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+import recordPath from modules::epicFiles
 output application/java
 ---
-{ method: "GET", path: "/epic/attachment/v2/attachments", query: payload.query }]]></ee:set-variable>
+{ method: "GET", path: recordPath(vars.browse."type", vars.browse.epicId) }]]></ee:set-variable>
 					</ee:variables>
 				</ee:transform>
-				<flow-ref doc:name="Get one attachment" name="applied-request" />
-				<ee:transform doc:name="Set Count">
-					<ee:message>
-						<ee:set-payload><![CDATA[%dw 2.0
+				<flow-ref doc:name="Get the Applied Epic record" name="applied-request" target="appliedRecord" />
+			</when>
+		</choice>
+		<choice doc:name="More pages?">
+			<when expression="#[not isEmpty(vars.countOffsets)]">
+				<!-- One token before the parallel calls, so they all find it cached. -->
+				<flow-ref doc:name="Get token" name="applied-get-token" />
+				<parallel-foreach doc:name="Each further page" collection="#[vars.countOffsets]" maxConcurrency="${files.countConcurrency}">
+					<ee:transform doc:name="Set Count Page Request">
+						<ee:variables>
+							<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+var b = vars.browse
+---
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: { (b.filterParam): b.epicId, limit: "500", offset: payload as String } }]]></ee:set-variable>
+						</ee:variables>
+					</ee:transform>
+					<flow-ref doc:name="Get page" name="applied-request" />
+					<ee:transform doc:name="Set Page Folders">
+						<ee:message>
+							<ee:set-payload><![CDATA[%dw 2.0
+import attachmentFolderId from modules::epicFiles
 output application/java
 ---
-{ key: vars.countKey, count: (payload.total default 0) as Number }]]></ee:set-payload>
-					</ee:message>
+(payload."_embedded".attachments default []) filter ($.active default true) map attachmentFolderId($)]]></ee:set-payload>
+						</ee:message>
+					</ee:transform>
+				</parallel-foreach>
+				<ee:transform doc:name="Set Count Folders (all pages)">
+					<ee:variables>
+						<ee:set-variable variableName="countFolders"><![CDATA[%dw 2.0
+output application/java
+---
+vars.countFolders ++ flatten(payload map ($.payload default []))]]></ee:set-variable>
+					</ee:variables>
 				</ee:transform>
-				<error-handler>
-					<on-error-continue type="ANY" logException="true" doc:name="Count failed">
-						<ee:transform doc:name="Set Count Unknown">
-							<ee:message>
-								<ee:set-payload><![CDATA[%dw 2.0
-output application/java
----
-{ key: vars.countKey, count: null }]]></ee:set-payload>
-							</ee:message>
-						</ee:transform>
-					</on-error-continue>
-				</error-handler>
-			</try>
-		</parallel-foreach>
+			</when>
+		</choice>
 		<ee:transform doc:name="Set Counts Reply">
 			<ee:message>
 				<ee:set-payload><![CDATA[%dw 2.0
-import every from dw::core::Arrays
 output application/json
-var results = payload map ($.payload default {})
-var folderCounts = results filter (not isBlank($.key))
-var all = (results filter isBlank($.key))[0]
+var byFolder = vars.countFolders groupBy $
 ---
 {
-  resultCode: if (results every ($.count == null)) "UNAVAILABLE" else "OK",
-  counts: folderCounts map { folderId: $.key, count: $.count },
-  allCount: all.count default null
+  resultCode: "OK",
+  counts: (vars.browse.folderIds distinctBy $) map { folderId: $, count: sizeOf(byFolder[$] default []) },
+  allCount: if (vars.browse.includeAll) sizeOf(vars.countFolders) else null
 }]]></ee:set-payload>
 			</ee:message>
 		</ee:transform>
+		<logger level="INFO" doc:name="Log counts size" message="#['files counts: ' ++ (sizeOf(vars.countFolders) as String) ++ ' files read in ' ++ ((sizeOf(vars.countOffsets) + 1) as String) ++ ' calls']" />
 	</sub-flow>
 
 	<!-- Sets vars.importantRows: every attachment in vars.importantScope (an Applied Epic attachments query without limit and

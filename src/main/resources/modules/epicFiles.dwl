@@ -215,6 +215,9 @@ fun fileMatches(row, needle) =
 // Applied Epic folder and attachment ids: letters, digits and dashes.
 fun isId(value) = (value default "") matches /^[A-Za-z0-9\-]{1,64}$/
 
+// The folder id of an Applied Epic attachment (an id, or an object when embedded); blank when it has no folder.
+fun attachmentFolderId(att) = if (att.folder is Object) (att.folder.id default "") else (att.folder default "")
+
 // Whole number from a request field, or the default.
 fun wholeNumber(value, fallback) = do {
     var text = (value default "") as String
