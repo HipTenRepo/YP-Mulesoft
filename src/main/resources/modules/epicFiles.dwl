@@ -57,12 +57,24 @@ fun linkTypeLabel(linkType) = do {
     )
 }
 
+// One link as "<type> <description>". Applied Epic starts some descriptions with the type already
+// ("Opportunity - Renewal 2027"); that start is dropped so the type is not shown twice.
+fun linkText(link) = do {
+    var label = linkTypeLabel(link."type")
+    var description = trim(link.description default "")
+    var rest = if (lower(description) startsWith lower(label ++ " - ")) trim(description[sizeOf(label) + 3 to -1] default "")
+        else if (lower(description) == lower(label)) ""
+        else description
+    ---
+    trim(label ++ " " ++ rest)
+}
+
 // What the file is attached to in Applied Epic, from the list reply itself (no extra call):
 // "Policy FSF16738141 001 - Prop", several joined with ", "; "Activity" or "Client" when that is all.
 fun linkedTo(attachedTos) = do {
     var links = attachedTos default []
     var named = links filter (not (["ACCOUNT", "ACTIVITY"] contains upper($."type" default "")))
-        map trim(linkTypeLabel($."type") ++ " " ++ ($.description default ""))
+        map linkText($)
     ---
     if (not isEmpty(named)) ((named distinctBy $) map ($ as String)) joinBy ", "
     else if (links some ((l) -> upper(l."type" default "") == "ACTIVITY")) "Activity"
