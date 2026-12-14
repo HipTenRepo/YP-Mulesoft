@@ -395,6 +395,28 @@ output application/java
 sizeOf(vars.importantRows) + ((payload.total default 0) as Number)]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
+		<choice doc:name="Offset past the end?">
+			<!-- Applied Epic answers total 0 for an offset past its last file; one row from the start gives the real total. -->
+			<when expression="#[((payload.total default 0) as Number) == 0 and vars.pageSplit.otherOffset &gt; 0]">
+				<ee:transform doc:name="Set Other Total Request">
+					<ee:variables>
+						<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/attachment/v2/attachments", query: vars.importantScope ++ { importantPolicyDocument: "false", limit: "1", offset: "0" } }]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+				<flow-ref doc:name="Get the other files' total" name="applied-request" target="otherTotalReply" />
+				<ee:transform doc:name="Set Files Total (past the end)">
+					<ee:variables>
+						<ee:set-variable variableName="filesTotal"><![CDATA[%dw 2.0
+output application/java
+---
+sizeOf(vars.importantRows) + ((vars.otherTotalReply.total default 0) as Number)]]></ee:set-variable>
+					</ee:variables>
+				</ee:transform>
+			</when>
+		</choice>
 		<choice doc:name="Record without files?">
 			<when expression="#[isBlank(vars.browse.folderId) and vars.browse.offset == 0 and vars.filesTotal == 0]">
 				<ee:transform doc:name="Set Record Request">
