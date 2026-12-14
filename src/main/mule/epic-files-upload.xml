@@ -361,6 +361,11 @@ vars.uploadState.attachmentId]]></ee:set-variable>
 				<flow-ref doc:name="Wait for Applied Epic" name="epic-files-upload-confirm" />
 			</when>
 		</choice>
+		<choice doc:name="Policy?">
+			<when expression="#[vars.target.attachToType == 'POLICY']">
+				<flow-ref doc:name="Add to the policy's lines" name="epic-files-upload-policy-lines" />
+			</when>
+		</choice>
 		<os:store doc:name="Mark sent" key="#[vars.upload.contentVersionId]" objectStore="Epic_Files_Upload_Sent_Store">
 			<os:value><![CDATA[#[output application/java --- { attachmentId: vars.attachmentId, sentAt: now() as String }]]]></os:value>
 		</os:store>
@@ -721,6 +726,80 @@ payload.file.status default ""]]></ee:set-variable>
 				<raise-error doc:name="Quarantined" type="FILES:FILE_REJECTED" description="Applied Epic quarantined the file" />
 			</when>
 		</choice>
+	</sub-flow>
+
+	<!-- Applied Epic's policy screen lists files under each line's Additional Attachments; an attachment created with
+	     attachTo POLICY is not shown there. Adds the attachment to every line of the policy, skipping a line that already has
+	     it (a retry). Needs Epic Aug 2026 or later. A failure is a short-term one: the retry adds it. -->
+	<sub-flow name="epic-files-upload-policy-lines">
+		<ee:transform doc:name="Set Lines Request">
+			<ee:variables>
+				<ee:set-variable variableName="uploadStep"><![CDATA["link"]]></ee:set-variable>
+				<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{ method: "GET", path: "/epic/policy/v2/lines", query: { policy: vars.target.epicId, limit: "100" } }]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<flow-ref doc:name="Policy lines" name="applied-request" target="policyLines" />
+		<ee:transform doc:name="Set Line Ids">
+			<ee:variables>
+				<ee:set-variable variableName="policyLineIds"><![CDATA[%dw 2.0
+output application/java
+---
+(vars.policyLines."_embedded".lines default []) map ($.id as String)]]></ee:set-variable>
+			</ee:variables>
+		</ee:transform>
+		<choice doc:name="Any lines?">
+			<when expression="#[isEmpty(vars.policyLineIds)]">
+				<logger level="WARN" doc:name="Log no lines" message="#['Upload ' ++ vars.upload.contentVersionId ++ ': Applied Epic policy has no lines, attachment ' ++ vars.attachmentId ++ ' stays on the policy only']" />
+			</when>
+		</choice>
+		<foreach doc:name="Each line" collection="#[vars.policyLineIds]">
+			<ee:transform doc:name="Set Line Attachments Request">
+				<ee:variables>
+					<ee:set-variable variableName="policyLineId"><![CDATA[%dw 2.0
+output application/java
+---
+payload as String]]></ee:set-variable>
+					<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{
+	method: "GET",
+	path: "/epic/policy/v2/lines/" ++ (payload as String) ++ "/additional-attachments",
+	query: { description: vars.target.description, limit: "100" }
+}]]></ee:set-variable>
+				</ee:variables>
+			</ee:transform>
+			<flow-ref doc:name="Line's attachments" name="applied-request" target="lineAttachments" />
+			<ee:transform doc:name="Set On Line">
+				<ee:variables>
+					<ee:set-variable variableName="onLine"><![CDATA[%dw 2.0
+output application/java
+---
+not isEmpty((vars.lineAttachments."_embedded".additionalAttachments default []) filter (($.attachment default "") == vars.attachmentId))]]></ee:set-variable>
+				</ee:variables>
+			</ee:transform>
+			<choice doc:name="Already on the line?">
+				<when expression="#[not vars.onLine]">
+					<ee:transform doc:name="Set Add To Line Request">
+						<ee:variables>
+							<ee:set-variable variableName="appliedRequest"><![CDATA[%dw 2.0
+output application/java
+---
+{
+	method: "POST",
+	path: "/epic/policy/v2/lines/" ++ vars.policyLineId ++ "/additional-attachments",
+	body: { attachment: vars.attachmentId }
+}]]></ee:set-variable>
+						</ee:variables>
+					</ee:transform>
+					<flow-ref doc:name="Add to the line" name="applied-request" target="lineAttachmentResult" />
+					<logger level="INFO" doc:name="Log added" message="#['Upload ' ++ vars.upload.contentVersionId ++ ': attachment ' ++ vars.attachmentId ++ ' added to policy line ' ++ vars.policyLineId]" />
+				</when>
+			</choice>
+		</foreach>
 	</sub-flow>
 
 	<!-- Applied Epic has the file: Epic Received, delete the Salesforce copy, close the log row.
