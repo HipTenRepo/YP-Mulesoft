@@ -176,7 +176,7 @@ output application/json
 		<ee:transform doc:name="Set Link Request">
 			<ee:variables>
 				<ee:set-variable variableName="filesRequest"><![CDATA[%dw 2.0
-import filterParam from modules::epicFiles
+import filterParam, isUuid from modules::epicFiles
 output application/java
 var userId = attributes.headers['x-sf-user-id'] default ""
 // The link points back at the host Salesforce called. On CloudHub the ingress passes the public name in
@@ -190,6 +190,8 @@ var basePath = (attributes.listenerPath default "/api/*") replace /\/\*$/ with "
   "type": payload."type",
   sfRecordId: payload.sfRecordId,
   fileId: payload.fileId,
+  // Goes into the Applied Epic path, so only a plain attachment id is accepted.
+  fileIdValid: isUuid(payload.fileId),
   mode: lower(payload.mode default ""),
   filterParam: filterParam(payload."type"),
   sfUserId: if (userId matches /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/) userId else "",
@@ -198,7 +200,7 @@ var basePath = (attributes.listenerPath default "/api/*") replace /\/\*$/ with "
 			</ee:variables>
 		</ee:transform>
 		<choice doc:name="Valid request?">
-			<when expression="#[isBlank(vars.filesRequest.epicId) or isBlank(vars.filesRequest.fileId) or isBlank(vars.filesRequest.downloadBaseUrl) or vars.filesRequest.filterParam == null or not (['preview', 'download'] contains vars.filesRequest.mode)]">
+			<when expression="#[isBlank(vars.filesRequest.epicId) or not vars.filesRequest.fileIdValid or isBlank(vars.filesRequest.downloadBaseUrl) or vars.filesRequest.filterParam == null or not (['preview', 'download'] contains vars.filesRequest.mode)]">
 				<ee:transform doc:name="Set Refused Reply">
 					<ee:message>
 						<ee:set-payload><![CDATA[%dw 2.0

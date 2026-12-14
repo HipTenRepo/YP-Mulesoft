@@ -227,6 +227,9 @@ fun fileMatches(row, needle) =
 // Applied Epic folder and attachment ids: letters, digits and dashes.
 fun isId(value) = (value default "") matches /^[A-Za-z0-9\-]{1,64}$/
 
+// An Applied Epic attachment id: a UUID, nothing before or after it.
+fun isUuid(value) = (value is String) and (value matches /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/)
+
 // The folder id of an Applied Epic attachment (an id, or an object when embedded); blank when it has no folder.
 fun attachmentFolderId(att) = if (att.folder is Object) (att.folder.id default "") else (att.folder default "")
 
