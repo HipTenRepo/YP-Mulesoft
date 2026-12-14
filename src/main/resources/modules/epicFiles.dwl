@@ -280,6 +280,20 @@ fun retryWaitMinutes(attempt, waits) = retryWaits(waits)[attempt - 1] default 0
 // UTC timestamp Salesforce SOQL and Applied Epic filters accept.
 fun utc(dt) = (dt >> "UTC") as String { format: "yyyy-MM-dd'T'HH:mm:ss'Z'" }
 
+// Why Applied Epic refused a call, from its error reply: the field messages ("Invalid file extension"), else its
+// detail. At most 500 characters. The file's name and title are taken out, so the reason can go in Log__c.
+fun appliedReason(reply, fileName, title) = do {
+    var fields = ((if (reply is Object) (reply.additionalDetails default []) else []) default [])
+        map ((if ($ is Object) ($.description default "") else "") as String) filter (not isBlank($))
+    var text = if (not isEmpty(fields)) (fields joinBy "; ")
+        else if (reply is Object) ((reply.detail default reply.message default reply.title default "") as String)
+        else ""
+    var clean = ([fileName default "", title default ""] filter (sizeOf($) > 2))
+        reduce ((name, acc = text) -> acc replace name with "[file name]")
+    ---
+    if (sizeOf(clean) > 500) clean[0 to 499] else clean
+}
+
 // A failed send -> { permanent, code }. Permanent: Applied Epic will never take the file, so no retries.
 // step = what was running: read | check | create | upload | confirm.
 fun uploadFailure(err, step) = do {

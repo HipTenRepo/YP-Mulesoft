@@ -233,6 +233,8 @@ output application/java
 		<ee:transform doc:name="Set Not Locked">
 			<ee:variables>
 				<ee:set-variable variableName="uploadLocked"><![CDATA[false]]></ee:set-variable>
+				<!-- The sweep sends files one after another in the same event: nothing from the last file's failure carries over. -->
+				<ee:set-variable variableName="appliedReason"><![CDATA[""]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
 		<try doc:name="Take the lock">
@@ -919,6 +921,13 @@ f ++ {
 	// Applied Epic already has the file: only the policy step (link) or the status save (finish) is left.
 	afterAccept: (["link", "finish"] contains step) and vars.attachmentId != null
 }]]></ee:set-variable>
+				<ee:set-variable variableName="appliedReason"><![CDATA[%dw 2.0
+import appliedReason from modules::epicFiles
+import try from dw::Runtime
+output application/java
+---
+if (isBlank((error.errorMessage.attributes.statusCode default "") as String)) ""
+else (try(() -> appliedReason(error.errorMessage.payload, vars.target.fileName, (vars.file default {}).Title)).result default "")]]></ee:set-variable>
 			</ee:variables>
 		</ee:transform>
 		<logger level="WARN" doc:name="Log failure" message="#['Upload ' ++ vars.upload.contentVersionId ++ ' failed at ' ++ vars.failure.step ++ ' (try ' ++ (vars.failure.attempt as String) ++ '): ' ++ vars.failure.errorType ++ (if (isBlank(vars.failure.httpStatus)) '' else ' HTTP ' ++ vars.failure.httpStatus)]" />
@@ -1045,7 +1054,8 @@ payload.successful default false]]></ee:set-variable>
 	</sub-flow>
 
 	<!-- Creates or updates the file's one Log__c row (key ht_Content_Version_Id__c, shared with the upload service).
-	     vars.uploadLog = { level, status, code, errorType }. Ids and codes only, never the file name or Applied's reply. Never raises. -->
+	     vars.uploadLog = { level, status, code, errorType }. Ids and codes, plus Applied Epic's reason when it refused a
+	     call (vars.appliedReason, file name taken out). Never the file name or contents. Never raises. -->
 	<sub-flow name="epic-files-upload-log">
 		<ee:transform doc:name="Set Log Upsert">
 			<ee:variables>
@@ -1055,8 +1065,10 @@ output application/java
 var l = vars.uploadLog
 var f = vars.file default {}
 var fail = vars.failure default {}
+var reason = vars.appliedReason default ""
 var summary = "Applied Epic upload of file " ++ vars.upload.contentVersionId ++ ": " ++ l.code
 	++ (if (fail.attempt != null) " (try " ++ (fail.attempt as String) ++ ")" else "")
+	++ (if (isBlank(reason)) "" else " - " ++ reason)
 ---
 {
 	"type": "Log__c",
@@ -1079,6 +1091,7 @@ var summary = "Applied Epic upload of file " ++ vars.upload.contentVersionId ++ 
 			"Step: " ++ (fail.step default vars.uploadStep default ""),
 			"Error type: " ++ (l.errorType default ""),
 			"HTTP status: " ++ (if (isBlank(fail.httpStatus)) "none" else fail.httpStatus),
+			"Applied Epic reason: " ++ (if (isBlank(reason)) "none" else reason),
 			"Try: " ++ ((fail.attempt default vars.upload.attempt default 1) as String) ++ " of " ++ ((retryCount(p('files.upload.retryWaitMinutes')) + 1) as String),
 			"Started by: " ++ (vars.upload.trigger default ""),
 			"Content Version: " ++ vars.upload.contentVersionId,
