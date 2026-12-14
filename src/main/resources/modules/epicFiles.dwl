@@ -253,12 +253,20 @@ fun uploadDescription(title) = do {
     trim(if (sizeOf(t) > 125) t[0 to 124] else t)
 }
 
-// File name Applied Epic stores: the title plus its extension, at most 255 characters.
-// Characters Windows refuses in file names (\ / : * ? " < > |) become "-".
+// File name Applied Epic stores: the title plus its extension, at most 255 characters (Applied's limit).
+// A longer name keeps its extension: the title part is shortened. Characters Windows refuses in file names
+// (\ / : * ? " < > |) become "-".
 fun uploadFileName(title, ext) = do {
-    var n = downloadName(trim((title default "") replace /[\\\/:*?"<>|]/ with "-"), lower(ext default ""))
+    var e = lower(ext default "")
+    var t = trim((title default "") replace /[\\\/:*?"<>|]/ with "-")
+    var n = downloadName(t, e)
+    // The title without the extension it may already end with.
+    var stem = if (isBlank(e) or not (lower(t) endsWith ("." ++ e))) t else t[0 to (sizeOf(t) - sizeOf(e) - 2)]
+    var keep = 255 - (if (isBlank(e)) 0 else sizeOf(e) + 1)
     ---
-    if (sizeOf(n) > 255) n[0 to 254] else n
+    if (sizeOf(n) <= 255) n
+    else if (isBlank(e) or keep < 1) n[0 to 254]
+    else trim(stem[0 to keep - 1]) ++ "." ++ e
 }
 
 // Retry waits, "5,10,15,20,30" -> [5, 10, 15, 20, 30]. One retry per value.
