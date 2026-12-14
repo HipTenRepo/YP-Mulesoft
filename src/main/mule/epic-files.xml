@@ -19,10 +19,23 @@ http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/cu
 	<!-- ============================================================ POST /files/list -->
 
 	<!-- In: { epicId, type (Client | Opportunity | Policy), sfRecordId, pageToken }.
-	     Out: { resultCode, folders [id, name, parentId], files [id, name, type, sizeBytes, description, attachedDate, folderId, available, tooLarge, canPreview], nextPageToken }.
+	     Out: { resultCode, folders [id, name, parentId], files [id, name, type, sizeBytes, description, attachedDate, folderId, available, tooLarge, canPreview, largeFile, linkedTo], nextPageToken }.
 	     Folders come on the first page only. pageToken is the Applied offset of the next page; blank on the last page.
-	     A record Applied Epic doesn't know: NOT_FOUND. -->
+	     A record Applied Epic doesn't know: NOT_FOUND.
+	     With a view field (folders | counts | files | search) the request goes to epic-files-browse instead. -->
 	<sub-flow name="epic-files-list">
+		<choice doc:name="Folders, counts, a file page or search?">
+			<when expression="#[['folders', 'counts', 'files', 'search'] contains lower(payload.view default '')]">
+				<flow-ref doc:name="Load one piece (epic-files-browse.xml)" name="epic-files-browse" />
+			</when>
+			<otherwise>
+				<flow-ref doc:name="Folders and one page of files" name="epic-files-list-page" />
+			</otherwise>
+		</choice>
+	</sub-flow>
+
+	<!-- The original list: folders on the first page, then 50 files per page. -->
+	<sub-flow name="epic-files-list-page">
 		<ee:transform doc:name="Set List Request">
 			<ee:variables>
 				<ee:set-variable variableName="filesRequest"><![CDATA[%dw 2.0
@@ -414,7 +427,8 @@ var summary = "Could not open Applied Epic file " ++ (l.fileId default "") ++ " 
 	<!-- ============================================================ GET /download/{token} (public) -->
 
 	<!-- Streams the file from Applied Epic to the browser. Preview: inline, framed only by the Lightning domains in
-	     files.frameAncestors. Download: attachment, and the token is spent on first use. Nothing is buffered.
+	     files.frameAncestors. Download: attachment, framed by the same domains (the page saves it through a hidden frame),
+	     and the token is spent on first use. Nothing is buffered.
 	     Status and headers go out through vars.httpStatus / vars.outboundHeaders (the API listener's response). -->
 	<sub-flow name="epic-files-download">
 		<try doc:name="Stream the file">

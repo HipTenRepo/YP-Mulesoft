@@ -9,15 +9,15 @@ https:
     password: "![7PzBbOXYQ4Z32x4UDfYBhs2GHld2U1FUp4f1K+MabW09HooD4UBOT4foHem9bJzN]"
     keyPassword: "![CbfN4cIR4qiJ3sbCuBbZxgDj5E0N1Rt34IxH3xBj/+4xoCTMpMYv64iIbEsR7tgC]"
 
-# Applied Epic DevCenter app credentials for the S2 sandbox database (Client ID = API key, Client Secret).
 applied:
-  clientId: "![TlEWNPK4t0vVo+o3VUVeHklxGp6Jb/CkSRsh6b6nQkMpQA9EbNwxb4GcZ44x9hitxn3orCzjtf6s7rqd17rDSg==]"
-  clientSecret: "![cKJWjSqcMEfbrVTwYbZrJqLWqI9iUe9sv1u305rQPqOasIepKeIHYPcxqqpeKvX3IiDLrAYCxLBgRWg3MRIN7Kg+Sy6s6OTL3O9XTyz5JT2ZdyfEnaL1754Gfn5JY92v]"
+  # Applied Epic DevCenter app credentials for the S1 sandbox database (Client ID = API key, Client Secret). Since 2026-12-10.
+  clientId: "![+9NAM00CaHa1mOiVWuNqrvOTPAbVz5G6P8vNU5VH3LdSj5rlJaanxuVobY2Zohu46AmuByVXHhlJ6xRE2yTC1A==]"
+  clientSecret: "![Bw6MY2NCT605MBgOBLgwiNKAOE8+D2ovT+MVDj89aXWWK8H14zDMnA+KqoIu0ot4CFisCx2gvytqM7nmWypamFrIC2hGYkhvLBsjeM/6eJIoRWi3OMv/cBYKegn/Xx2P]"
+  # S2 sandbox app, used from 2026-12-07 to 2026-12-10. Not used; kept to switch back.
+  previousS2:
+    clientId: "![TlEWNPK4t0vVo+o3VUVeHklxGp6Jb/CkSRsh6b6nQkMpQA9EbNwxb4GcZ44x9hitxn3orCzjtf6s7rqd17rDSg==]"
+    clientSecret: "![cKJWjSqcMEfbrVTwYbZrJqLWqI9iUe9sv1u305rQPqOasIepKeIHYPcxqqpeKvX3IiDLrAYCxLBgRWg3MRIN7Kg+Sy6s6OTL3O9XTyz5JT2ZdyfEnaL1754Gfn5JY92v]"
   # Applied sandbox app used until 2026-12-07 (test client TEST - HipTen Dev). Not used; kept to switch back.
   previousS1B:
     clientId: "![UmFTUhmUNh4YEMcR2E2JRaS1Z9KsGWGrctjcR8AD8z/3OVfvdo1braMMPUqHDaBYgqM0F4foW34Hhz5jok5Ztg==]"
     clientSecret: "![yb6yDZVuhDlIYNswxJHKSOqQAidCGE4zVtlOaPOOrl/sZD1inmYHKTr/z80q/prm8uH5bg9M0P0YL9FJM3NRLP/Ad3qe8mXzqmfzxmhaaWvKmRJwQ4EFFA7tBXramgKU]"
-  # Earlier Applied sandbox app (S1, test client ABC TEST). Not used; kept to switch back.
-  previousS1:
-    clientId: "![+9NAM00CaHa1mOiVWuNqrvOTPAbVz5G6P8vNU5VH3LdSj5rlJaanxuVobY2Zohu46AmuByVXHhlJ6xRE2yTC1A==]"
-    clientSecret: "![Bw6MY2NCT605MBgOBLgwiNKAOE8+D2ovT+MVDj89aXWWK8H14zDMnA+KqoIu0ot4CFisCx2gvytqM7nmWypamFrIC2hGYkhvLBsjeM/6eJIoRWi3OMv/cBYKegn/Xx2P]"

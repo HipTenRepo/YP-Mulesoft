@@ -62,6 +62,10 @@ http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/m
 	<os:object-store name="Epic_Files_Link_Store" doc:name="Epic files link store" persistent="true"
 		entryTtl="${files.linkTtlMinutes}" entryTtlUnit="MINUTES" expirationInterval="1" expirationIntervalUnit="MINUTES" />
 
+	<!-- Every Applied Epic folder (database-wide), for folder paths and "has sub folders" (epic-files-browse.xml). In memory, per replica. -->
+	<os:object-store name="Epic_Files_Folder_Store" doc:name="Epic files folder store" persistent="false" maxEntries="5"
+		entryTtl="${files.folderCacheMinutes}" entryTtlUnit="MINUTES" expirationInterval="1" expirationIntervalUnit="MINUTES" />
+
 	<!-- Signed file URLs from Applied Epic (Google Cloud Storage). The host comes from each URL. -->
 	<http:request-config name="Epic_Files_Storage_HTTP_Config" doc:name="Epic files storage HTTP config" responseTimeout="${files.storageTimeoutMs}">
 		<http:request-connection protocol="HTTPS" connectionIdleTimeout="30000" />
