@@ -78,7 +78,7 @@ http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/m
 	<os:object-store name="Epic_Files_Upload_Lock_Store" doc:name="Epic files upload lock store" persistent="true"
 		entryTtl="${files.upload.lockMinutes}" entryTtlUnit="MINUTES" expirationInterval="5" expirationIntervalUnit="MINUTES" />
 	<os:object-store name="Epic_Files_Upload_State_Store" doc:name="Epic files upload state store" persistent="true"
-		entryTtl="2" entryTtlUnit="DAYS" expirationInterval="1" expirationIntervalUnit="HOURS" />
+		entryTtl="${files.upload.stateDays}" entryTtlUnit="DAYS" expirationInterval="1" expirationIntervalUnit="HOURS" />
 	<os:object-store name="Epic_Files_Upload_Sent_Store" doc:name="Epic files upload sent store" persistent="true"
 		entryTtl="${files.upload.sentDays}" entryTtlUnit="DAYS" expirationInterval="1" expirationIntervalUnit="HOURS" />
 
