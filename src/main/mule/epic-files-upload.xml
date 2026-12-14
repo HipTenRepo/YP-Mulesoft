@@ -26,8 +26,14 @@ http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/cu
 	<!-- ============================================================ POST /files/upload -->
 
 	<!-- In: { contentVersionId }. Out: 202 { resultCode: ACCEPTED, contentVersionId }. A file already on its way is left to
-	     the retry check or the sweep. -->
+	     the retry check or the sweep. An id with anything before or after it (a line break the spec's pattern lets
+	     through) answers 400. -->
 	<sub-flow name="epic-files-upload-accept">
+		<choice doc:name="Plain Content Version Id?">
+			<when expression="#[not ((payload.contentVersionId is String) and (payload.contentVersionId matches /^068[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/))]">
+				<raise-error doc:name="Not a Content Version Id" type="FILES:BAD_REQUEST" description="contentVersionId must be a Content Version Id (068...) and nothing else" />
+			</when>
+		</choice>
 		<ee:transform doc:name="Set Accepted Reply">
 			<ee:message>
 				<ee:set-payload><![CDATA[%dw 2.0

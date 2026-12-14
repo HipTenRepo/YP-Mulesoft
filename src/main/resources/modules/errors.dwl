@@ -3,6 +3,7 @@
 // Add a row when a new error type needs its own status. Anything not listed becomes 500 INTERNAL_ERROR.
 var errorTable = {
     "APIKIT:BAD_REQUEST":            { status: 400, code: "BAD_REQUEST",            exposeDescription: true },
+    "FILES:BAD_REQUEST":             { status: 400, code: "BAD_REQUEST",            exposeDescription: true },
     "APIKIT:NOT_FOUND":              { status: 404, code: "NOT_FOUND",              exposeDescription: false },
     "APIKIT:METHOD_NOT_ALLOWED":     { status: 405, code: "METHOD_NOT_ALLOWED",     exposeDescription: false },
     "APIKIT:NOT_ACCEPTABLE":         { status: 406, code: "NOT_ACCEPTABLE",         exposeDescription: false },
